@@ -108,6 +108,15 @@
         "reviewPageEnabled": {
             "value": "${REVIEW_PAGE_ENABLED=false}"
         },
+        "historyRetentionDays": {
+            "value": "${HISTORY_RETENTION_DAYS=0}"
+        },
+        "reviewRecordRetentionDays": {
+            "value": "${REVIEW_RECORD_RETENTION_DAYS=0}"
+        },
+        "maximumInstanceCount": {
+            "value": "${FUNCTION_MAXIMUM_INSTANCE_COUNT=100}"
+        },
         "humanReviewEnabled": {
             "value": "${HUMAN_REVIEW_ENABLED=false}"
         },

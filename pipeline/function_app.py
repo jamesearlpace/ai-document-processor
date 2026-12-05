@@ -13,8 +13,10 @@ from pipelineUtils.review_flow import begin_review, run_step, review_gate, finis
 from review_api import bp as review_routes
 from configuration import Configuration
 
-from pipelineUtils.blob_functions import BlobMetadata
+from pipelineUtils.blob_functions import BlobMetadata, blob_service_client
 from health import bp as health_routes
+from pipelineUtils.review_start import start_case
+from maintenance import bp as maintenance_routes
 
 config = Configuration()
 
@@ -55,7 +57,7 @@ async def _handle_blob_trigger(
     )
     logging.info(f"Blob Metadata: {blob_metadata}")
     logging.info(f"Blob Metadata JSON: {blob_metadata.to_dict()}")
-    instance_id = await client.start_new("process_blob", client_input=snapshot_input(blob_metadata.to_dict()))
+    instance_id = await start_case(client, snapshot_input(blob_metadata.to_dict()), blob_service_client)
     logging.info(f"Started orchestration {instance_id} for blob {blob.name}")
 
 
@@ -125,7 +127,7 @@ async def start_orchestrator_http(req: func.HttpRequest, client):
     }
 
     #invoke the process_blob function with the list of blobs
-    instance_id = await client.start_new('process_blob', client_input=snapshot_input(blob_input))
+    instance_id = await start_case(client, snapshot_input(blob_input), blob_service_client)
     logging.info(f"Started orchestration with Batch ID = '{instance_id}'.")
 
     response = client.create_check_status_response(req, instance_id)
@@ -158,9 +160,10 @@ def process_blob(context):
 
     subject = {'document_name': source_name(blob_input['name'], blob_input['container']),
                'container': blob_input['container'],
+               'source_etag': blob_input.get('source_etag'),
                'silver_container': settings.get('output_container', 'silver'),
                'silver_path': writeToBlob.output_path(blob_input['name'], blob_input['container'],
-                                                     settings.get('keep_folders', False))}
+                                                     settings.get('keep_folders', False), blob_input.get('review_version'))}
     ctl = begin_review(context, blob_input.get('review'), subject)
     ctl['retry'] = retry_options
     try:
@@ -171,7 +174,8 @@ def process_blob(context):
                 "container": blob_input.get("container"),
                 "uri": blob_input.get("uri"),
                 "instance_id": sub_orchestration_id,
-                "prompt_file": blob_input.get("prompt_file")
+                "prompt_file": blob_input.get("prompt_file"),
+                "source_etag": blob_input.get("source_etag")
             }
 
             text_result = yield from run_step(context, ctl, "callAoaiMultiModal", aoai_input)
@@ -224,17 +228,18 @@ def process_blob(context):
                 "blob_name": blob_input["name"],
                 "final_output_container": settings.get('output_container', 'silver'),
                 "source_container": blob_input["container"],
-                "keep_folders": settings.get('keep_folders', False)
+                "keep_folders": settings.get('keep_folders', False),
+                "review_version": blob_input.get("review_version")
             }
         )
         if ctl['enabled']:
-            checked = yield from run_step(context, ctl, 'evaluateReview', {'output': aoai_output, 'rules': ctl['rules']})
+            checked = yield from run_step(context, ctl, 'evaluateReview', {'output': aoai_output, 'rules': ctl['rules'], 'case_id': context.instance_id})
             gate = yield from review_gate(context, ctl, checked['output'], checked['reasons'])
             if gate['status'] != 'approved':
                 return {'case_id': context.instance_id, 'status': gate['status']}
             released = yield from run_step(context, ctl, 'releaseReview', {
                 'case_id': context.instance_id, 'container': ctl['settings']['release_container'],
-                'path': source_name(blob_input['name'], blob_input['container']) + '-output.json',
+                'path': writeToBlob.output_path(blob_input['name'], blob_input['container'], True, blob_input.get('review_version')),
                 'output': gate['output'], 'released_by': gate['released_by'],
                 'rules_version': ctl['settings']['rules_version'],
                 'released_at': context.current_utc_datetime.isoformat()})
@@ -263,3 +268,4 @@ app.register_functions(updateReview.bp)
 app.register_functions(releaseReview.bp)
 app.register_functions(review_routes)
 app.register_functions(notifyReview.bp)
+app.register_functions(maintenance_routes)
