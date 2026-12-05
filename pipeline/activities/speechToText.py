@@ -24,7 +24,6 @@ def wait_for_transcription(transcription_url, headers, check_interval=10):
             return status
         elif current_status == 'Failed':
             print("Transcription failed!")
-            print(f"Error: {status.get('properties', {}).get('error', 'Unknown error')}")
             return status
         else:
             print(f"Waiting {check_interval} seconds before checking again...")
@@ -67,7 +66,7 @@ def run(blob_input: dict):
             }
         }
 
-        logging.info(f"Submitting transcription request for blob: {blob_name} in container: {container} with payload: {payload}")
+        logging.info("Submitting speech transcription")
         response = requests.post(url, json=payload, headers=headers)
         transcription_url = response.json()['self']
 
@@ -83,7 +82,7 @@ def run(blob_input: dict):
         full_text = content_response['combinedRecognizedPhrases'][0]['display']
 
     except Exception as e:
-        logging.error(f"Error during speech-to-text processing: {e}")
+        logging.error("Speech transcription failed: %s", type(e).__name__)
         raise  # Re-raise to allow Durable Functions to retry
 
     return full_text
