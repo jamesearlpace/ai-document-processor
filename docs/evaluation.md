@@ -62,3 +62,56 @@ or timed-out run can produce late output after cleanup; inspect its run ID befor
 removing those files. Exit 0 means the complete run passed, 1 means it missed a
 threshold, and 2 means evaluation could not finish. A failed check does not undo
 a deployment.
+
+## Check every deployment
+
+The hooks use the Python environment selected by `PYTHON` (or `python` on PATH).
+Install the development requirements there before deployment. Set the existing
+`AZURE_ENV_NAME`, tenant and subscription explicitly. The hook compares the active
+CLI account with the selected environment; it never signs in or switches accounts.
+
+```sh
+azd env set EVAL_ON_DEPLOY true --no-prompt
+azd deploy --no-prompt
+```
+
+Run these from a clean committed checkout. After code deployment, the hook stamps
+`BUILD_COMMIT`, reads it back, verifies the Event Grid subscription, then evaluates.
+An existing subscription does not skip the evaluation. Set
+`BRONZE_EVENT_SUBSCRIPTION_NAME` to the existing name when adopting a deployment;
+the hook refuses to add a competing subscription to a topic that already has one.
+The default check is off. Exit 1 means the completed score failed; exit 2 means a
+check could not run. Neither rolls back code already deployed. For a low score,
+set review mode to `always` while investigating and deliberately publish that rules
+file. The hook never weakens the prompt or changes review rules to obtain a pass.
+
+All subprocesses have closed input and bounded timeouts. `DEPLOY_HOOK_TIMEOUT_SECONDS`
+defaults to 1800 and cannot exceed 3600. Use your environment's approved identity
+wrapper when invoking hooks or SDK scripts. A function key or token stays in an
+environment variable; do not put it in a command line or URL.
+
+New data storage accounts receive a lifecycle policy deleting base blobs under
+`bronze/_eval/`, `silver/_eval/`, `gold/_eval/` and `prompts/_eval/` after seven days
+without modification. For a reused account, merge these prefixes into its existing
+policy deliberately; the template does not replace a reused account's policy.
+This is a fallback for interrupted checks, not proof of immediate cleanup.
+
+## Export reviewed examples
+
+Set `REVIEW_URL` to the function's `/api` URL and exactly one of `FUNCTION_KEY` or
+`REVIEW_ACCESS_TOKEN`. The CLI identity must have blob read permission in the
+explicit storage account. Export requires read access to the review API.
+
+```sh
+python scripts/exportReviewedCases.py --output reviewed-candidates --timeout-seconds 600
+```
+
+The identity and storage arguments use the same environment variables as evaluation.
+Each completed person-approved case produces a source document and an expected JSON
+file, named by case ID. The export report lists partial failures; an overwritten
+source returns 409 rather than silently exporting the wrong version. Inspect pairs
+before copying approved examples into a private golden set. Export never changes
+the shipped golden set. Its default output directory is ignored by Git.
+
+The synthetic set is small and the model is not perfectly repeatable. Passing it
+does not measure customer accuracy, and a minutes-long test is not a multi-day soak.

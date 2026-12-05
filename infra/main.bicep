@@ -898,6 +898,7 @@ module storage './modules/storage/storage-account.bicep' = {
     tags: tags
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
     allowBlobPublicAccess: false // Disable anonymous access
+    evalLifecycle: true
     containers: [
       { name: 'bronze', publicAccess: 'None' }
       { name: 'silver', publicAccess: 'None' }
