@@ -28,6 +28,8 @@ param dnsEndpointType string = 'Standard'
 param kind string = 'StorageV2'
 param minimumTlsVersion string = 'TLS1_2'
 param containers array = []
+@description('Enable seven-day evaluation cleanup for a newly deployed data account. Reused accounts retain their existing policy.')
+param evalLifecycle bool = false
 param networkAcls object = {
   defaultAction: 'Allow'
   bypass: 'AzureServices'
@@ -141,6 +143,31 @@ resource newStorageAccount 'Microsoft.Storage/storageAccounts@2024-01-01' = {
         publicAccess: contains(container, 'publicAccess') ? container.publicAccess : 'None'
       }
     }]
+  }
+}
+
+resource evalCleanup 'Microsoft.Storage/storageAccounts/managementPolicies@2024-01-01' = if (evalLifecycle && !storageReuse && deployStorageAccount) {
+  parent: newStorageAccount
+  name: 'default'
+  properties: {
+    policy: {
+      rules: [{
+        name: 'evaluation-seven-days'
+        enabled: true
+        type: 'Lifecycle'
+        definition: {
+          filters: {
+            blobTypes: ['blockBlob']
+            prefixMatch: ['bronze/_eval/', 'silver/_eval/', 'gold/_eval/', 'prompts/_eval/']
+          }
+          actions: {
+            baseBlob: {
+              delete: { daysAfterModificationGreaterThan: 7 }
+            }
+          }
+        }
+      }]
+    }
   }
 }
 
