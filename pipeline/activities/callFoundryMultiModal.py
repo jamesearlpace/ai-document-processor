@@ -18,7 +18,7 @@ def convert_to_base64_images(blob_input):
     extension = PurePosixPath(name).suffix.lower().lstrip('.')
     if extension not in IMAGE_TYPES:
         raise ValueError(f'Unsupported multimodal file type: {extension}')
-    content = get_blob_content(container, name)
+    content = get_blob_content(container, name, blob_input.get('source_etag'))
     with fitz.open(stream=content, filetype=extension) as document:
         return [base64.b64encode(page.get_pixmap().tobytes('png')).decode('ascii') for page in document]
 

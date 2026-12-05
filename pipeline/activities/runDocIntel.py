@@ -22,7 +22,8 @@ def paragraphs_text(result):
 def extract_text_from_blob(blob_input: dict):
     client = DocumentIntelligenceClient(endpoint=config.get_value('AI_SERVICES_ENDPOINT'),
                                        credential=config.credential)
-    content = get_blob_content(blob_input['container'], normalize_blob_name(blob_input['container'], blob_input['name']))
+    content = get_blob_content(blob_input['container'], normalize_blob_name(blob_input['container'], blob_input['name']),
+                               blob_input.get('source_etag'))
     result = client.begin_analyze_document('prebuilt-read', AnalyzeDocumentRequest(bytes_source=content)).result()
     text = paragraphs_text(result)
     log_content('Extracted document text', text)
