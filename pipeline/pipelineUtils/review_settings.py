@@ -35,6 +35,15 @@ def read_review_settings(name, container='bronze'):
             rules[key] = hours
         if rules.get('approvals_required', 1) not in (1, 2):
             raise ValueError('One or two approvals are supported')
+        rules['sample_percent'] = float(rules.get('sample_percent', 0))
+        if not math.isfinite(rules['sample_percent']) or not 0 <= rules['sample_percent'] <= 100:
+            raise ValueError('sample_percent must be between 0 and 100')
+        if rules.get('on_new_version', 'supersede') not in ('supersede', 'keep_both'):
+            raise ValueError('on_new_version must be supersede or keep_both')
+        retention = float(config.get_value('REVIEW_RECORD_RETENTION_DAYS', '0'))
+        if not math.isfinite(retention) or retention < 0:
+            raise ValueError('Review record retention must be nonnegative')
+        settings['record_retention_seconds'] = math.ceil(retention * 86400)
         settings.update(rules=rules, rules_version=hashlib.sha256(raw).hexdigest())
     except Exception as error:
         # An unavailable or invalid rules file must never silently release a document.

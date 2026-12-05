@@ -88,6 +88,13 @@ param reviewAuthClientId string = ''
 param reviewAuthSecretUri string = ''
 param reviewNotifySecretUri string = ''
 param reviewPageEnabled bool = false
+@minValue(0)
+param historyRetentionDays int = 0
+@minValue(0)
+param reviewRecordRetentionDays int = 0
+@minValue(1)
+@maxValue(1000)
+param maximumInstanceCount int = 100
 
 // PricipalId that will have access to KeyVault secrets, this is automatically set by the 'azd' tool to the principal runing azd
 @description('Id of the user or app to assign application roles')
@@ -1060,6 +1067,8 @@ var commonAppSettings = {
   RELEASE_CONTAINER: releaseContainer
   REVIEW_AUTH_MODE: empty(reviewAuthClientId) ? 'key' : 'entra'
   REVIEW_PAGE_ENABLED: string(reviewPageEnabled)
+  HISTORY_RETENTION_DAYS: string(historyRetentionDays)
+  REVIEW_RECORD_RETENTION_DAYS: string(reviewRecordRetentionDays)
   WEBSITE_AUTH_AAD_ALLOWED_TENANTS: subscription().tenantId
   WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL: 'true'
   AOAI_MULTI_MODAL: string(multiModal)
@@ -1090,7 +1099,7 @@ var commonAppSettings = {
 
 var flexConsumptionAppSettings = (functionAppHostPlan == 'FlexConsumption') ? {
   APPLICATIONINSIGHTS_CONNECTION_STRING: appInsights.outputs.connectionString
-  APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'Authorization=AAD'
+  APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${uaiFrontendMsi.outputs.clientId};Authorization=AAD'
   AzureWebJobsStorage__blobServiceUri: 'https://${funcStorageName}.blob.${environment().suffixes.storage}'
   AzureWebJobsStorage__queueServiceUri: 'https://${funcStorageName}.queue.${environment().suffixes.storage}'
   AzureWebJobsStorage__tableServiceUri: 'https://${funcStorageName}.table.${environment().suffixes.storage}'
@@ -1145,7 +1154,7 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
         }
       }
       scaleAndConcurrency: {
-        maximumInstanceCount: 100
+        maximumInstanceCount: maximumInstanceCount
         instanceMemoryMB: 2048
       }
       runtime: { 
