@@ -6,8 +6,8 @@ the repository root so `azure.yaml` can locate the templates and deployment hook
 
 Use the root [README](../README.md) for initial setup and
 [configuration reference](../docs/pipelineConfiguration.md) for pipeline settings.
-There is no `.env.example` in this repository. Azure Developer CLI maintains the
-selected environment under the ignored `.azure/` directory; do not commit that
+Azure Developer CLI maintains the selected environment under the ignored `.azure/`
+directory; do not commit that
 directory, credentials, private deployment outputs or customer documents.
 
 ## Deploy an already configured environment
@@ -28,16 +28,10 @@ azd deploy --no-prompt
 
 These commands create or update resources in the selected environment. Review its
 scope, quota and existing state first. Use your organization's approved identity
-wrapper and execution timeout. The hooks compare the active CLI identity with the
-selected environment and have a bounded timeout. See
-[evaluation](../docs/evaluation.md) for `EVAL_ON_DEPLOY`, exit codes and the
-required Python environment.
-
-Provisioning preserves existing prompt and review files. Publish an intentional
-prompt or rules change separately. Deployment stamps the current commit and
-continues to the optional evaluation even when Event Grid is already configured.
-Do not redeploy an operation whose acknowledgement was lost until its live state
-has been reconciled.
+wrapper and execution timeout. Inspect the hooks in the branch you are deploying;
+they evolve separately from the template. See [evaluation](../docs/evaluation.md)
+for the required Python environment and live scoring command. Do not redeploy an
+operation whose acknowledgement was lost until its live state has been reconciled.
 
 ## Template options and limits
 
@@ -48,14 +42,13 @@ Availability and quota must be checked in the intended subscription and region.
 Template compilation is not evidence that either hosting plan or an isolated
 network has been exercised.
 
-The data-account template includes seven-day `_eval/` cleanup for new accounts.
-For reused accounts, merge the rule deliberately with their existing lifecycle
-policy. Review records and Durable history have separate retention settings;
-see [human review](../docs/humanReview.md).
+For reused accounts, review lifecycle and retention changes deliberately against
+existing policies. Later feature branches may add additional retention settings;
+their documentation must be checked at the commit being deployed.
 
 Before changing replay-sensitive orchestration code or its state backend, stop new
-ingestion and drain existing cases. The open-review command does not enumerate
-all processing orchestrations without review records; inspect Durable state too.
+ingestion and drain existing cases. Inspect Durable state to identify processing
+or waiting orchestration instances.
 
 ## Local template validation
 
