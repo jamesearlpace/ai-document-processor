@@ -288,6 +288,7 @@ module appInsights './modules/management_governance/application-insights.bicep' 
     logAnalyticsReuse: false
     existingAppInsightsResourceGroupName : resourceGroup().name
     logAnalyticsWorkspaceId: logAnalyticsWorkspace.outputs.id
+    metricsPublisherPrincipalId: uaiFrontendMsi.outputs.principalId
     suffix : suffix
     publicNetworkAccessForIngestion: _networkIsolation?'Disabled':'Enabled'
     publicNetworkAccessForQuery: _networkIsolation?'Disabled':'Enabled'
