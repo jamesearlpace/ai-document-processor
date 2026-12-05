@@ -1,6 +1,7 @@
 # Evaluate extracted fields
 
-The sample contains 25 fictional invoices and their known answers. A high sample
+The sample contains 37 fictional invoices and their known answers: the original
+25 plus twelve harder cases. A high sample
 score checks the mechanism; it does not estimate accuracy on customer documents.
 Keep customer examples and exported documents in private storage or a private fork.
 
@@ -15,6 +16,16 @@ python -m ruff check pipeline scripts
 Each PDF in `data/golden/` has a matching `.expected.json` file. Every sample
 contains its own marker, which can be used to check content logging. The original
 job-role prompt remains in `data/examples/job-roles/prompts.yaml`.
+
+The harder cases cover raster scans, rotated pages, EUR and CAD, an absent
+purchase order, subtotal versus final total, a wrapped vendor name, two pages,
+a credit, a paid invoice and multiple date labels. `data/golden/hard-cases.json`
+lists each case. The original 25 files and expected answers are unchanged.
+`scripts/makeHardInvoices.py` reproduces the additions into an empty folder and
+refuses to overwrite existing pairs. Freeze the set before recording a baseline;
+use identical document and answer hashes, scoring rules and model for comparisons.
+Reports include the frozen file hashes and hard-case inventory. These variations
+exercise the pipeline but still do not establish accuracy on real documents.
 
 `eval.yaml` defines match types, tolerances and the pass threshold. Supported
 matches are exact, text, number, date, contains, set and ignore. Missing expected

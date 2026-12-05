@@ -72,6 +72,10 @@ def run_eval(args):
               'build_commit': live['BUILD_COMMIT'], 'model': live['OPENAI_MODEL'],
               'resource_group': args.resource_group, 'function_app': args.app, 'storage': args.storage,
               'status': 'running', 'outputs': {}, 'skipped': [], 'cleanup': []}
+    report['golden_sha256'] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                               for path in sorted(args.golden.iterdir()) if path.is_file()}
+    hard_cases = args.golden / 'hard-cases.json'
+    report['hard_cases'] = json.loads(hard_cases.read_text(encoding='utf-8')) if hard_cases.exists() else []
     expected, inputs, candidates, cleanup = {}, {}, {}, []
     for document in sorted(args.golden.glob('*')):
         if document.suffix.lower() not in ('.pdf', '.png', '.jpg', '.jpeg', '.docx'):
