@@ -15,7 +15,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' existing = {
 resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
   parent: functionApp
   name: 'appsettings'
-  properties: union(functionApp.listApplicationSettings().properties, {
+  properties: union(list('${functionApp.id}/config/appsettings', '2024-04-01').properties, {
     AOAI_MULTI_MODAL: string(multiModal)
     AI_VISION_ENABLED: string(aiVisionEnabled)
     LOG_CONTENT: string(logContent)
