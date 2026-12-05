@@ -84,7 +84,6 @@ pipeline/
 │   ├── runDocIntel.py       # Document Intelligence OCR
 │   ├── speechToText.py      # Audio transcription
 │   ├── writeToBlob.py       # Output to blob storage
-│   └── getBlobContent.py    # Blob content retrieval
 └── pipelineUtils/
     ├── azure_openai.py      # OpenAI client utilities
     ├── blob_functions.py    # Blob storage operations
@@ -386,7 +385,7 @@ audio_extensions = ['wav', 'mp3', 'opus', 'ogg', 'flac', 'wma', 'aac', 'webm']
 
 1. **Get remote settings:**
    ```powershell
-   ./scripts/getRemoteSettings.ps1
+   ./scripts/startLocal.ps1
    ```
 
 2. **Verify `local.settings.json`** contains required connection strings
@@ -641,7 +640,7 @@ azd env set AZURE_VM_SIZE "$VM_SKU"
    - Includes function warmup to prevent webhook timeout
    - Idempotent - checks for existing subscription
 
-2. **getRemoteSettings.ps1/sh**
+2. **startLocal.ps1/sh**
    - Downloads function app settings for local development
    - Automatically formats for `local.settings.json`
 
