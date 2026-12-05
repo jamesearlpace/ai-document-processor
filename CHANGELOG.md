@@ -20,3 +20,29 @@ Regression checks use a fake value with the endpoint setting absent.
 
 Document and prompt content logging is now opt-in through `LOG_CONTENT`, which
 defaults to `false`. Durable input and output tracing is disabled by default.
+
+## 0.1.0-review-preview
+
+This preview adds an optional human review gate to the document processor. Review
+is off by default. Clean documents can be released by rules; matched documents
+wait for approval, correction or rejection. Operators can retry a failed step or
+cancel. Two-person approval, Entra roles, notifications and a small review page
+are included behind settings.
+
+The release also adds a synthetic invoice evaluation set, field scoring, output
+path preservation, content logging controls, dependency upgrades, duplicate-start
+coordination, replacement handling, retention and audit sampling. Deployment hooks
+can run a live evaluation without accepting prompts or hiding failed checks.
+Operator tools cover paged review listing, reviewed-case export, four smoke
+checks and one journaled 3,000-document load run.
+
+Local tests and template compilation do not establish Azure acceptance. The later
+authentication, hardening and verification changes have not been deployed or
+verified end to end. A revoked test sign-in prevented further cloud validation.
+The load run, second hosting plan and isolated-network exercises remain unrun.
+Do not treat this preview tag as a production readiness claim.
+
+Durable Task Scheduler and automated prompt tuning are excluded until their
+required live checks can be completed. The default Durable backend remains Azure
+Storage. Existing cases must be drained before changing replay-sensitive workflow
+code or a state backend.

@@ -21,9 +21,9 @@ hooks:
   postdeploy:
     posix:
       run: scripts/postDeploy.sh
-      interactive: true
+      interactive: false
       continueOnError: false
     windows:
       run: scripts/postDeploy.ps1
-      interactive: true
+      interactive: false
       continueOnError: false
