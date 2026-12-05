@@ -1,6 +1,7 @@
 """Reusable Durable generators. These helpers do not import a document pipeline."""
 from copy import deepcopy
 from datetime import timedelta
+import hashlib
 import json
 from azure.durable_functions import RetryOptions
 from pipelineUtils.field_diff import corrections
@@ -60,6 +61,31 @@ def save(context, ctl, status, event, command=None, **fields):
                                'step': record.get('failed_step'),
                                'last_command_id': command.get('command_id')})
     yield context.call_activity_with_retry('updateReview', ctl['retry'], deepcopy(record))
+    if event in {'opened', 'step_failed', 'reminder', *TERMINAL}:
+        yield from notify(context, ctl, 'closed' if event in TERMINAL else event)
+
+
+def notify(context, ctl, event):
+    if not ctl['settings'].get('notify_enabled'):
+        return
+    # Payload construction is deterministic and contains no service configuration.
+    record = ctl['record']
+    identifier = hashlib.sha256(f'{record["id"]}:{record["revision"]}:{event}'.encode()).hexdigest()
+    payload = {'notification_id': identifier, 'event': event, 'case_id': record['id'],
+               'status': record['status'], 'document_name': record.get('document_name'),
+               'due': record.get('due'), 'reasons': [
+                   {key: reason[key] for key in ('reason', 'rule', 'field', 'op', 'approver_role') if key in reason}
+                   for reason in record.get('reasons', [])]}
+    try:
+        yield context.call_activity_with_retry('notifyReview', ctl['retry'], payload)
+    except Exception:
+        # Do not copy a transport exception or webhook URL into business history.
+        yield from save(context, ctl, record['status'], 'notification_failed', notification_event=event)
+
+
+def next_tick(context, ctl, due):
+    hours = min(24, ctl['rules'].get('remind_every_hours', 24))
+    return min(due, context.current_utc_datetime + timedelta(hours=hours))
 
 
 def finish_case(context, ctl, status, command=None, **fields):
@@ -76,7 +102,7 @@ def wait_for_operator(context, ctl, name, error):
     action = context.wait_for_external_event('ReviewRetry')
     while context.current_utc_datetime < due:
         cancelled(ctl)
-        tick = context.create_timer(min(due, context.current_utc_datetime + timedelta(hours=24)))
+        tick = context.create_timer(next_tick(context, ctl, due))
         yield context.task_any([ctl['cancel'], action, tick])
         if not tick.is_completed:
             tick.cancel()
@@ -90,6 +116,7 @@ def wait_for_operator(context, ctl, name, error):
                 continue
             yield from save(context, ctl, 'processing', 'retry', command, failed_step=None)
             return
+        yield from save(context, ctl, 'needs_attention', 'reminder')
     raise CaseEnded('expired', 'operator_wait_expired')
 
 
@@ -128,7 +155,7 @@ def review_gate(context, ctl, output, reasons):
     proposed = output
     decision = context.wait_for_external_event('ReviewDecision')
     while context.current_utc_datetime < due:
-        tick = context.create_timer(min(due, context.current_utc_datetime + timedelta(hours=24)))
+        tick = context.create_timer(next_tick(context, ctl, due))
         yield context.task_any([ctl['cancel'], decision, tick])
         if not tick.is_completed:
             tick.cancel()
@@ -136,6 +163,7 @@ def review_gate(context, ctl, output, reasons):
         if context.current_utc_datetime >= due:
             break
         if not decision.is_completed:
+            yield from save(context, ctl, 'awaiting_review', 'reminder')
             continue
         command = command_payload(decision.result)
         choice = command.get('decision')

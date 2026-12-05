@@ -7,7 +7,7 @@ from azure.durable_functions import RetryOptions
 
 
 from activities import runDocIntel, callAiFoundry, writeToBlob, speechToText, callFoundryMultiModal
-from activities import evaluateReview, updateReview, releaseReview
+from activities import evaluateReview, updateReview, releaseReview, notifyReview
 from pipelineUtils.review_settings import read_review_settings, source_name
 from pipelineUtils.review_flow import begin_review, run_step, review_gate, finish_case, CaseEnded
 from review_api import bp as review_routes
@@ -262,3 +262,4 @@ app.register_functions(evaluateReview.bp)
 app.register_functions(updateReview.bp)
 app.register_functions(releaseReview.bp)
 app.register_functions(review_routes)
+app.register_functions(notifyReview.bp)

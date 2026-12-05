@@ -1,8 +1,8 @@
-"""Function-key review API. Decisions are events; the API never writes records."""
+"""Review API. Decisions are events; the API never writes records."""
 import asyncio
 import hashlib
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 from urllib.parse import quote
 import azure.functions as func
@@ -10,13 +10,23 @@ import azure.durable_functions as df
 from azure.core import MatchConditions
 from pipelineUtils import review_store
 from pipelineUtils.blob_functions import blob_service_client
+from pipelineUtils.review_auth import authorize, authorize_rules, AuthorizationError, mode
+from configuration import Configuration
 
 bp = df.Blueprint()
 STATUSES = {'processing', 'awaiting_review', 'needs_attention', 'completed', 'rejected', 'expired', 'cancelled'}
+ROUTE_AUTH = func.AuthLevel.ANONYMOUS if mode() == 'entra' else func.AuthLevel.FUNCTION
 
 
 def response(value, status=200):
     return func.HttpResponse(json.dumps(value), status_code=status, mimetype='application/json')
+
+
+def identity_or_denial(req, action='read'):
+    try:
+        return authorize(req, action)
+    except AuthorizationError as error:
+        return response({'error': str(error)}, error.status)
 
 
 def case_id(req):
@@ -27,8 +37,11 @@ def case_id(req):
 
 
 @bp.function_name(name='listReviews')
-@bp.route(route='reviews', methods=['GET'], auth_level=func.AuthLevel.FUNCTION)
+@bp.route(route='reviews', methods=['GET'], auth_level=ROUTE_AUTH)
 async def list_reviews(req: func.HttpRequest):
+    identity = identity_or_denial(req)
+    if isinstance(identity, func.HttpResponse):
+        return identity
     try:
         status = req.params.get('status', 'awaiting_review')
         limit = int(req.params.get('limit', '50'))
@@ -41,8 +54,11 @@ async def list_reviews(req: func.HttpRequest):
 
 
 @bp.function_name(name='getReview')
-@bp.route(route='reviews/{id}', methods=['GET'], auth_level=func.AuthLevel.FUNCTION)
+@bp.route(route='reviews/{id}', methods=['GET'], auth_level=ROUTE_AUTH)
 async def get_review(req: func.HttpRequest):
+    identity = identity_or_denial(req)
+    if isinstance(identity, func.HttpResponse):
+        return identity
     try:
         identifier = case_id(req)
     except ValueError as error:
@@ -62,8 +78,11 @@ async def get_review(req: func.HttpRequest):
 
 
 @bp.function_name(name='getReviewDocument')
-@bp.route(route='reviews/{id}/document', methods=['GET'], auth_level=func.AuthLevel.FUNCTION)
+@bp.route(route='reviews/{id}/document', methods=['GET'], auth_level=ROUTE_AUTH)
 async def get_document(req: func.HttpRequest):
+    identity = identity_or_denial(req)
+    if isinstance(identity, func.HttpResponse):
+        return identity
     try:
         identifier = case_id(req)
     except ValueError as error:
@@ -82,13 +101,13 @@ async def get_document(req: func.HttpRequest):
         headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(PurePosixPath(record['document_name']).name)})
 
 
-def command_body(req, action, identifier):
+def command_body(req, action, identifier, identity=None):
     if len(req.get_body()) > 1024 * 1024:
         raise ValueError('Command exceeds 1MB')
     body = req.get_json()
     if not isinstance(body, dict):
         raise ValueError('A JSON object is required')
-    actor = body.get('actor', 'key-caller')
+    actor = identity['actor'] if identity else body.get('actor', 'key-caller')
     if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
         raise ValueError('A short actor name is required')
     result = {'actor': actor, 'comment': str(body.get('comment', ''))[:2000]}
@@ -108,21 +127,28 @@ def command_body(req, action, identifier):
 
 
 @bp.function_name(name='reviewCommand')
-@bp.route(route='reviews/{id}/{action}', methods=['POST'], auth_level=func.AuthLevel.FUNCTION)
+@bp.route(route='reviews/{id}/{action}', methods=['POST'], auth_level=ROUTE_AUTH)
 @bp.durable_client_input(client_name='client')
 async def command(req: func.HttpRequest, client):
     action = req.route_params.get('action')
     if action not in ('decision', 'retry', 'cancel'):
         return response({'error': 'Unknown action'}, 404)
+    identity = identity_or_denial(req, action)
+    if isinstance(identity, func.HttpResponse):
+        return identity
     try:
         identifier = case_id(req)
-        payload = command_body(req, action, identifier)
+        payload = command_body(req, action, identifier, identity)
     except (ValueError, TypeError) as error:
         return response({'error': str(error)}, 400)
     record = await asyncio.to_thread(review_store.read_record, identifier)
     if action == 'decision':
         if not record:
             return response({'error': 'Review not found'}, 404)
+        try:
+            authorize_rules(identity, record)
+        except AuthorizationError as error:
+            return response({'error': str(error)}, error.status)
         if record['status'] != 'awaiting_review' or any(x['actor'] == payload['actor'] for x in record.get('approvals', [])):
             return response({'status': record['status'], 'error': 'This decision is no longer available'}, 409)
         if any(x.get('reason') == 'invalid_json' for x in record.get('reasons', [])) and payload['decision'] == 'approve' and 'corrected_output' not in payload:
@@ -155,3 +181,16 @@ async def command(req: func.HttpRequest, client):
         await asyncio.sleep(.2)
     return response({'id': identifier, 'command_id': payload['command_id'],
                      'error': 'Command submitted; acknowledgement pending. Read the case before retrying.'}, 503)
+
+
+@bp.function_name(name='reviewPage')
+@bp.route(route='review', methods=['GET'], auth_level=ROUTE_AUTH)
+async def review_page(req: func.HttpRequest):
+    if not Configuration().read_env_boolean('REVIEW_PAGE_ENABLED'):
+        return response({'error': 'Review page is disabled'}, 404)
+    identity = identity_or_denial(req)
+    if isinstance(identity, func.HttpResponse):
+        return identity
+    return func.HttpResponse(Path(__file__).with_name('review_page.html').read_text(encoding='utf-8'),
+        mimetype='text/html', headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+                                     'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY'})
