@@ -26,8 +26,10 @@ def request(action='decision', body=None, params=None):
 class Client:
     def __init__(self, record):
         self.record, self.events = record, []
+        self.status_options = []
 
-    async def get_status(self, identifier):
+    async def get_status(self, identifier, **kwargs):
+        self.status_options.append(kwargs)
         return SimpleNamespace(runtime_status=SimpleNamespace(name='Running'), input={'review': {'enabled': True}})
 
     async def raise_event(self, identifier, name, payload):
@@ -56,6 +58,16 @@ def test_cancel_then_approve_is_refused(api, monkeypatch):
     assert asyncio.run(endpoint(request('cancel', {'actor': 'operator'}), client)).status_code == 202
     assert asyncio.run(endpoint(request(), client)).status_code == 409
     assert [name for name, _ in client.events] == ['ReviewCancel']
+
+
+def test_cancel_before_first_review_record_reads_the_instance_snapshot(api, monkeypatch):
+    record = {'id': 'case', 'status': 'processing', 'revision': 0, 'history': []}
+    client = Client(record)
+    monkeypatch.setattr(api.review_store, 'read_record', lambda identifier: record if client.events else None)
+    endpoint = api.command.build().get_user_function().__wrapped__
+    assert asyncio.run(endpoint(request('cancel', {'actor': 'operator'}), client)).status_code == 202
+    assert client.status_options == [{'show_input': True}]
+    assert client.record['status'] == 'cancelled'
 
 
 def test_invalid_model_json_requires_correction(api, monkeypatch):

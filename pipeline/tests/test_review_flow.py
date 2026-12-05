@@ -2,7 +2,11 @@
 from collections import defaultdict, deque
 from copy import deepcopy
 from datetime import datetime, timezone
+import asyncio
+import json
 import pytest
+from azure.durable_functions import DurableOrchestrationClient
+from azure.durable_functions.models.utils.df_serialization import df_loads
 from pipelineUtils.review_flow import begin_review, run_step, review_gate, finish_case, CaseEnded
 
 
@@ -133,6 +137,44 @@ def test_approve_and_single_decision_history():
     assert drive(context, [decision()]) == 'completed'
     assert [t.name for t in business(context)] == ['first', 'publish']
     assert sum(e['event'] == 'approved' for e in context.records[-1]['history']) == 1
+
+
+def client_event_payload(body):
+    """Exercise the installed SDK serializer, with HTTP replaced by a recorder."""
+    client = object.__new__(DurableOrchestrationClient)
+    client._function_invocation_id = None
+    client._get_raise_event_url = lambda *args: 'https://example.invalid/event'
+    wire = {}
+    async def post(url, data, **kwargs):
+        wire['data'] = data
+        return [202, None]
+    client._post_async_request = post
+    asyncio.run(client.raise_event('tiny-workflow', 'ReviewDecision', body))
+    # http_utils posts json=data; the service stores that JSON in event.Input.
+    return df_loads(json.dumps(wire['data']))
+
+
+def test_actual_sdk_encoded_decision_resumes_the_gate():
+    command = {'actor': 'sdk-approver', 'decision': 'approve', 'command_id': 'sdk-decision'}
+    context = Context()
+    assert drive(context, [{'event': 'ReviewDecision', 'body': client_event_payload(command)}]) == 'completed'
+    assert context.records[-1]['approvals'][0]['actor'] == 'sdk-approver'
+    assert any(x.get('command_id') == 'sdk-decision' for x in context.records[-1]['history'])
+
+
+def test_sdk_encoded_cancel_keeps_actor_and_command_receipt():
+    context = Context()
+    command = {'actor': 'sdk-operator', 'command_id': 'sdk-cancel', 'reason': 'Stop'}
+    assert drive(context, [{'event': 'ReviewCancel', 'body': client_event_payload(command)}]) == 'cancelled'
+    assert context.records[-1]['history'][-1]['command_id'] == 'sdk-cancel'
+    assert context.records[-1]['history'][-1]['actor'] == 'sdk-operator'
+
+
+def test_sdk_encoded_retry_receipt_is_preserved():
+    context = Context({'publish': [RuntimeError('missing container'), {'published': True}]})
+    command = {'actor': 'sdk-operator', 'command_id': 'sdk-retry'}
+    assert drive(context, [decision(), {'event': 'ReviewRetry', 'body': client_event_payload(command)}]) == 'completed'
+    assert any(x.get('command_id') == 'sdk-retry' for x in context.records[-1]['history'])
 
 
 def test_corrected_value_reaches_release_and_original_is_recorded():

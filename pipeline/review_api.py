@@ -131,7 +131,7 @@ async def command(req: func.HttpRequest, client):
         if not record or record['status'] != 'needs_attention':
             return response({'status': record['status'] if record else 'not_found'}, 409)
     payload['command_id'] = hashlib.sha256((payload['command_id'] + ':' + str(record.get('revision', 0) if record else 0)).encode()).hexdigest()
-    state = await client.get_status(identifier)
+    state = await client.get_status(identifier, show_input=action == 'cancel' and not record)
     runtime = getattr(getattr(state, 'runtime_status', None), 'name', '').lower()
     if not state or runtime not in ('running', 'pending', 'suspended'):
         return response({'status': record['status'] if record else runtime or 'not_found'}, 409)

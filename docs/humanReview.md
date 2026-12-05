@@ -72,6 +72,8 @@ case before retrying. A command ID is included for reconciliation.
 `POST /reviews/{id}/retry` accepts `actor` and `comment` and is available only in
 `needs_attention`. Both use JSON objects and the same headers as a decision.
 The orchestration alone writes records; HTTP endpoints only deliver Durable events.
+The gate accepts both object payloads from REST and JSON-string payloads from the
+Python Durable client, retaining the actor and command ID in either form.
 
 Each business activity gets five automatic attempts, with a five-second retry
 interval. This Python Durable SDK does not expose a backoff coefficient. After
