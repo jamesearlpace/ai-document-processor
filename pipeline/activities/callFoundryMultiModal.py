@@ -27,6 +27,7 @@ def convert_to_base64_images(blob_input):
 @bp.activity_trigger(input_name='blob_input')
 def run(blob_input: dict):
     images = convert_to_base64_images(blob_input)
-    prompt = load_prompts()
+    prompt = load_prompts(blob_input.get('prompt_file'), fallback=bool(blob_input.get('prompt_file')))
     return strip_json_fence(run_prompt(blob_input['instance_id'], prompt['system_prompt'],
-                                      prompt['user_prompt'], base64_images=images))
+                                      prompt['user_prompt'], base64_images=images,
+                                      response_schema=prompt.get('response_schema')))

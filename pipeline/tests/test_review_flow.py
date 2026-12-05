@@ -1,0 +1,212 @@
+"""Drive the gate from a second, tiny workflow with no document imports."""
+from collections import defaultdict, deque
+from copy import deepcopy
+from datetime import datetime, timezone
+import pytest
+from pipelineUtils.review_flow import begin_review, run_step, review_gate, finish_case, CaseEnded
+
+
+class Task:
+    def __init__(self, kind, name=None, payload=None, children=None, due=None):
+        self.kind, self.name, self.payload = kind, name, payload
+        self.children, self.due = children or [], due
+        self.result, self.is_completed, self.was_cancelled = None, False, False
+
+    def complete(self, value):
+        self.result, self.is_completed = value, True
+
+    def cancel(self):
+        self.was_cancelled = True
+
+
+class Context:
+    instance_id = 'tiny-workflow'
+
+    def __init__(self, responses=None):
+        self.current_utc_datetime = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.calls, self.records, self.timers = [], [], []
+        self.events = defaultdict(list)
+        self.responses = {name: deque(values) for name, values in (responses or {}).items()}
+        self.status = None
+
+    def wait_for_external_event(self, name):
+        task = Task('event', name)
+        self.events[name].append(task)
+        return task
+
+    def call_activity_with_retry(self, name, retry, payload):
+        assert retry.max_number_of_attempts == 5
+        task = Task('activity', name, deepcopy(payload))
+        self.calls.append(task)
+        return task
+
+    def create_timer(self, due):
+        task = Task('timer', due=due)
+        self.timers.append(task)
+        return task
+
+    def task_any(self, children):
+        return Task('any', children=children)
+
+    def set_custom_status(self, status):
+        self.status = status
+
+
+def tiny_workflow(context, rules=None, reasons=None):
+    ctl = begin_review(context, {'enabled': True, 'rules': rules or {'timeout_hours': .001}}, {'title': 'A generic job'})
+    try:
+        value = yield from run_step(context, ctl, 'first', {'input': 1})
+        gate = yield from review_gate(context, ctl, value, [{'reason': 'always'}] if reasons is None else reasons)
+        if gate['status'] != 'approved':
+            return gate['status']
+        yield from run_step(context, ctl, 'publish', {'value': gate['output']})
+        yield from finish_case(context, ctl, 'completed')
+        return 'completed'
+    except CaseEnded as ended:
+        yield from finish_case(context, ctl, ended.status,
+            {'actor': ended.actor, 'command_id': ended.command_id}, reason=ended.reason)
+        return ended.status
+
+
+def drive(context, signals=(), rules=None, reasons=None):
+    signals = deque(signals)
+    flow = tiny_workflow(context, rules, reasons)
+    send, error = None, None
+    while True:
+        try:
+            task = flow.throw(error) if error else flow.send(send)
+        except StopIteration as finished:
+            assert all(t.is_completed or t.was_cancelled for t in context.timers)
+            assert len(context.events['ReviewCancel']) == 1
+            return finished.value
+        error = None
+        if task.kind == 'any':
+            completed = next((x for x in task.children if x.is_completed), None)
+            activity = next((x for x in task.children if x.kind == 'activity' and not x.is_completed), None)
+            during = signals and signals[0].get('during') == (activity.name if activity else None) and 'during' in signals[0]
+            if completed:
+                send = completed
+                continue
+            if activity and not during:
+                selected = activity
+            else:
+                assert signals, 'Workflow unexpectedly kept waiting'
+                signal = signals.popleft()
+                if signal['event'] == 'timer':
+                    selected = next(x for x in task.children if x.kind == 'timer')
+                    context.current_utc_datetime = selected.due
+                    selected.complete(None)
+                else:
+                    selected = next(x for x in task.children if x.name == signal['event'])
+                    selected.complete(deepcopy(signal.get('body', {})))
+                send = selected
+                continue
+        else:
+            selected = task
+        assert selected.kind == 'activity'
+        if selected.name == 'updateReview':
+            context.records.append(deepcopy(selected.payload))
+            result = {'id': selected.payload['id']}
+        elif selected.name in context.responses and context.responses[selected.name]:
+            result = context.responses[selected.name].popleft()
+        else:
+            result = {'total': 1200} if selected.name == 'first' else {'published': True}
+        selected.complete(result)
+        if task.kind == 'any':
+            send = selected
+        elif isinstance(result, Exception):
+            error = result
+        else:
+            send = result
+
+
+def decision(actor='one', choice='approve', **extra):
+    return {'event': 'ReviewDecision', 'body': {'actor': actor, 'decision': choice, 'command_id': actor + choice, **extra}}
+
+
+def business(context):
+    return [t for t in context.calls if t.name != 'updateReview']
+
+
+def test_approve_and_single_decision_history():
+    context = Context()
+    assert drive(context, [decision()]) == 'completed'
+    assert [t.name for t in business(context)] == ['first', 'publish']
+    assert sum(e['event'] == 'approved' for e in context.records[-1]['history']) == 1
+
+
+def test_corrected_value_reaches_release_and_original_is_recorded():
+    context = Context()
+    assert drive(context, [decision(corrected_output={'total': 1100})]) == 'completed'
+    assert business(context)[-1].payload == {'value': {'total': 1100}}
+    assert context.records[-1]['corrections'] == [{'field': 'total', 'original': 1200, 'corrected': 1100, 'removed': False, 'added': False}]
+
+
+def test_rejection_does_not_publish():
+    context = Context()
+    assert drive(context, [decision(choice='reject')]) == 'rejected'
+    assert [t.name for t in business(context)] == ['first']
+
+
+def test_decimal_timeout_expires_without_release():
+    context = Context()
+    assert drive(context, [{'event': 'timer'}]) == 'expired'
+    assert [t.name for t in business(context)] == ['first']
+
+
+def test_two_people_required_and_duplicate_actor_does_not_count():
+    context = Context()
+    assert drive(context, [decision(), decision(), decision('two')], {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
+    assert [a['actor'] for a in context.records[-1]['approvals']] == ['one', 'two']
+
+
+def test_second_person_correction_requires_approval_of_new_revision():
+    context = Context()
+    assert drive(context, [decision(), decision('two', corrected_output={'total': 3}), decision()],
+                 {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
+    assert [a['actor'] for a in context.records[-1]['approvals']] == ['two', 'one']
+    assert business(context)[-1].payload['value'] == {'total': 3}
+
+
+def test_cancel_waiting_prevents_release():
+    context = Context()
+    assert drive(context, [{'event': 'ReviewCancel', 'body': {'actor': 'operator', 'command_id': 'cancel'}}]) == 'cancelled'
+    assert [t.name for t in business(context)] == ['first']
+
+
+def test_cancel_during_activity_allows_no_new_business_step():
+    context = Context()
+    assert drive(context, [{'event': 'ReviewCancel', 'during': 'first', 'body': {'actor': 'operator'}}]) == 'cancelled'
+    assert [t.name for t in business(context)] == ['first']
+    assert business(context)[0].is_completed
+
+
+def test_failed_release_retries_only_that_step():
+    context = Context({'publish': [RuntimeError('ContainerNotFound'), {'published': True}]})
+    assert drive(context, [decision(), {'event': 'ReviewRetry', 'body': {'actor': 'operator', 'command_id': 'retry'}}]) == 'completed'
+    assert [t.name for t in business(context)] == ['first', 'publish', 'publish']
+    assert any(r['status'] == 'needs_attention' and r['failure']['step'] == 'publish' for r in context.records)
+    assert business(context)[1].payload == business(context)[2].payload
+
+
+def test_failed_step_then_cancel():
+    context = Context({'first': [RuntimeError('service unavailable')]})
+    assert drive(context, [{'event': 'ReviewCancel'}]) == 'cancelled'
+    assert [t.name for t in business(context)] == ['first']
+
+
+def test_failed_step_operator_deadline_expires():
+    context = Context({'first': [RuntimeError('service unavailable')]})
+    assert drive(context, [{'event': 'timer'}], {'operator_wait_hours': .001}) == 'expired'
+
+
+def test_clean_case_has_no_record():
+    context = Context()
+    assert drive(context, reasons=[]) == 'completed'
+    assert context.records == []
+
+
+def test_invalid_json_requires_correction_before_approval():
+    context = Context({'first': ['not JSON']})
+    assert drive(context, [decision(), decision('two', corrected_output={'total': 1})]) == 'completed'
+    assert business(context)[-1].payload['value'] == {'total': 1}
