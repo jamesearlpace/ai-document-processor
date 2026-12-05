@@ -12,12 +12,16 @@ The app uses Python 3.11. Runtime dependencies are pinned in
 | Azure Identity | 1.27.1 |
 | Azure Cosmos | 4.17.1 |
 | Azure Blob Storage | 12.31.1 |
-| cryptography | 51.0.1 |
+| cryptography | 50.0.2 |
 
 Azure Functions 2.4.0 requires Python 3.13. Version 1.26.0 is retained for the
 Python 3.11 deployment. Upgrade the runtime and validate all trigger bindings
 before moving to the next major version. The dependency metadata is available
 from [PyPI](https://pypi.org/project/azure-functions/2.4.0/).
+
+MSAL 1.39.0, required by the current identity stack, constrains cryptography to
+versions below 51. Pip rejects the 51.0.1 combination. Version 50.0.2 is the
+newest compatible stable release; upgrade it when the identity stack supports 51.
 
 The model call still uses `AzureOpenAI` with a versioned endpoint and a refreshing
 Microsoft Entra token provider. The [official Python SDK reference](https://developers.openai.com/api/reference/python)
