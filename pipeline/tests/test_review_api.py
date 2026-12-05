@@ -17,9 +17,9 @@ def api(monkeypatch):
     return module
 
 
-def request(action='decision', body=None, params=None):
+def request(action='decision', body=None, params=None, headers=None):
     return func.HttpRequest(method='POST', url='https://example.invalid/api/reviews/case/' + action,
-        route_params={'id': 'case', 'action': action}, params=params or {},
+        route_params={'id': 'case', 'action': action}, params=params or {}, headers=headers or {},
         body=json.dumps(body if body is not None else {'decision': 'approve', 'actor': 'one'}).encode())
 
 
@@ -125,3 +125,29 @@ def test_release_after_lost_acknowledgement_still_has_one_blob(monkeypatch):
     module.release(payload, service)
     assert len(written) == 1
     assert json.loads(written[('gold', payload['path'])][0]) == {'total': 3}
+
+
+def test_entra_command_ignores_the_body_actor(api, monkeypatch):
+    import base64
+    monkeypatch.setenv('REVIEW_AUTH_MODE', 'entra')
+    monkeypatch.setenv('AZURE_TENANT_ID', 'test-tenant')
+    principal = {'auth_typ': 'aad', 'claims': [{'typ': 'oid', 'val': 'signed-object-id'},
+        {'typ': 'tid', 'val': 'test-tenant'}, {'typ': 'roles', 'val': 'Review.Approver'}]}
+    headers = {'x-ms-client-principal': base64.b64encode(json.dumps(principal).encode()).decode()}
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': [], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda identifier: record)
+    client = Client(record)
+    result = asyncio.run(api.command.build().get_user_function().__wrapped__(
+        request(body={'decision': 'approve', 'actor': 'forged-name'}, headers=headers), client))
+    assert result.status_code == 202
+    assert client.events[0][1]['actor'] == 'signed-object-id'
+
+
+def test_optional_page_on_and_off(api, monkeypatch):
+    enabled = False
+    monkeypatch.setattr(api, 'Configuration', lambda: SimpleNamespace(read_env_boolean=lambda key: enabled))
+    endpoint = api.review_page.build().get_user_function()
+    assert asyncio.run(endpoint(request())).status_code == 404
+    enabled = True
+    result = asyncio.run(endpoint(request()))
+    assert result.status_code == 200 and b'<html' in result.get_body()
