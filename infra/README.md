@@ -1,259 +1,80 @@
-# Azure Infrastructure Deployment
+# Azure infrastructure
 
-This directory contains the infrastructure-as-code (Bicep) templates and deployment scripts for the Azure AI Document Processor.
+`main.bicep` is a **resource-group-scope** template. `main.parameters.json` maps
+Azure Developer CLI environment values into its parameters. Run the project from
+the repository root so `azure.yaml` can locate the templates and deployment hooks.
 
-## Files
+Use the root [README](../README.md) for initial setup and
+[configuration reference](../docs/pipelineConfiguration.md) for pipeline settings.
+There is no `.env.example` in this repository. Azure Developer CLI maintains the
+selected environment under the ignored `.azure/` directory; do not commit that
+directory, credentials, private deployment outputs or customer documents.
 
-- `main.bicep` - Main infrastructure template
-- `main.parameters.json` - Parameter template (used with azd)
-- `deploy.sh` - Standalone deployment script
-- `.env.example` - Example environment configuration file
+## Deploy an already configured environment
 
-## Prerequisites
+Install the Python development requirements from the repository root and use a
+clean committed checkout. Select an existing environment and explicitly configure
+its tenant, subscription, resource group, region and deploying principal before
+provisioning. The CLI identity must already be authenticated to that tenant and
+subscription. Authentication failure requires a person; unattended commands must
+not sign in, switch accounts or fall back to another identity.
 
-1. **Azure CLI** - Install from https://docs.microsoft.com/en-us/cli/azure/install-azure-cli
-2. **Azure Subscription** - Active Azure subscription with appropriate permissions
-3. **Bash Shell** - Linux, macOS, or WSL on Windows
+For an existing configured environment:
 
-## Deployment Options
-
-### Option 1: Using the deploy.sh script (Recommended)
-
-#### Quick Start
-
-1. **Copy the example environment file:**
-   ```bash
-   cp .env.example .env
-   ```
-
-2. **Edit `.env` with your values:**
-   ```bash
-   # Minimum required configuration
-   AZURE_SUBSCRIPTION_ID=your-subscription-id
-   AZURE_ENV_NAME=dev
-   AZURE_LOCATION=eastus2
-   AZURE_RESOURCE_GROUP=rg-ai-doc-processor-dev
-   AOAI_LOCATION=East US
-   ```
-
-3. **Login to Azure:**
-   ```bash
-   az login
-   ```
-
-4. **Run the deployment:**
-   ```bash
-   ./deploy.sh
-   ```
-
-#### Using Environment Variables
-
-You can also set environment variables directly instead of using a `.env` file:
-
-```bash
-export AZURE_SUBSCRIPTION_ID=your-subscription-id
-export AZURE_ENV_NAME=dev
-export AZURE_LOCATION=eastus2
-export AZURE_RESOURCE_GROUP=rg-ai-doc-processor-dev
-export AOAI_LOCATION="East US"
-export FUNCTION_APP_HOST_PLAN=FlexConsumption
-export FUNCTION_APP_SKU=FC1
-
-./deploy.sh
+```sh
+azd provision --no-prompt
+azd deploy --no-prompt
 ```
 
-#### Advanced Configuration
+These commands create or update resources in the selected environment. Review its
+scope, quota and existing state first. Use your organization's approved identity
+wrapper and execution timeout. The hooks compare the active CLI identity with the
+selected environment and have a bounded timeout. See
+[evaluation](../docs/evaluation.md) for `EVAL_ON_DEPLOY`, exit codes and the
+required Python environment.
 
-**Network Isolation with VM:**
-```bash
-export AZURE_NETWORK_ISOLATION=true
-export AZURE_DEPLOY_VM=true
-export VM_USER_PASSWORD='YourSecureP@ssw0rd!'
-./deploy.sh
+Provisioning preserves existing prompt and review files. Publish an intentional
+prompt or rules change separately. Deployment stamps the current commit and
+continues to the optional evaluation even when Event Grid is already configured.
+Do not redeploy an operation whose acknowledgement was lost until its live state
+has been reconciled.
+
+## Template options and limits
+
+Read `main.parameters.json` for the current environment variable names and
+`main.bicep` for types, defaults and allowed values. The template supports Flex
+Consumption and Dedicated hosting, resource reuse and optional network isolation.
+Availability and quota must be checked in the intended subscription and region.
+Template compilation is not evidence that either hosting plan or an isolated
+network has been exercised.
+
+The data-account template includes seven-day `_eval/` cleanup for new accounts.
+For reused accounts, merge the rule deliberately with their existing lifecycle
+policy. Review records and Durable history have separate retention settings;
+see [human review](../docs/humanReview.md).
+
+Before changing replay-sensitive orchestration code or its state backend, stop new
+ingestion and drain existing cases. The open-review command does not enumerate
+all processing orchestrations without review records; inspect Durable state too.
+
+## Local template validation
+
+With Bicep installed, compile from the repository root:
+
+```sh
+bicep build infra/main.bicep --outfile build/main.json
 ```
 
-**Using Dedicated Function App Plan:**
-```bash
-export FUNCTION_APP_HOST_PLAN=Dedicated
-export FUNCTION_APP_SKU=S2
-./deploy.sh
-```
+Create the ignored `build/` directory first if needed. This compiles the template;
+it does not perform an Azure validation or deployment. Network-restricted machines
+with cached modules can add `--no-restore`.
 
-**Reusing Existing Resources:**
-```bash
-export STORAGE_REUSE=true
-export STORAGE_RESOURCE_GROUP_NAME=rg-existing
-export STORAGE_NAME=mystorageaccount
-./deploy.sh
-```
+`deploy.sh` is retained as a legacy script. Its subscription-scope invocation and
+interactive account setup have not been updated for this resource-group template;
+it is not the supported deployment path for the review preview. Use the project
+Azure Developer CLI workflow above. Do not adapt old subscription deployment
+examples by guessing parameters.
 
-### Option 2: Using Azure Developer CLI (azd)
-
-If you're using the full project with azd:
-
-```bash
-# Initialize the environment
-azd env new dev
-
-# Set required parameters
-azd env set AZURE_LOCATION eastus2
-azd env set AOAI_LOCATION "East US"
-
-# Deploy
-azd up
-```
-
-### Option 3: Direct Azure CLI Deployment
-
-```bash
-# Set variables
-SUBSCRIPTION_ID=your-subscription-id
-ENV_NAME=dev
-LOCATION=eastus2
-PRINCIPAL_ID=$(az ad signed-in-user show --query id -o tsv)
-
-# Deploy
-az deployment sub create \
-  --name main-$ENV_NAME-$(date +%Y%m%d-%H%M%S) \
-  --location $LOCATION \
-  --template-file main.bicep \
-  --parameters \
-    environmentName=$ENV_NAME \
-    location=$LOCATION \
-    aoaiLocation="East US" \
-    principalId=$PRINCIPAL_ID \
-    userPrincipalId=$PRINCIPAL_ID \
-    networkIsolation=false \
-    deployVM=false \
-    deployVPN=false \
-    functionAppHostPlan=FlexConsumption \
-    functionAppSKU=FC1
-```
-
-## Configuration Parameters
-
-### Required Parameters
-
-| Parameter | Description | Example |
-|-----------|-------------|---------|
-| `AZURE_ENV_NAME` | Environment name | `dev`, `staging`, `prod` |
-| `AZURE_LOCATION` | Azure region for most resources | `eastus2`, `westus2` |
-| `AOAI_LOCATION` | Azure OpenAI region (see allowed list) | `East US`, `West Europe` |
-
-### Optional Parameters
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `AZURE_NETWORK_ISOLATION` | `false` | Enable private endpoints and network isolation |
-| `AZURE_DEPLOY_VM` | `false` | Deploy jump box VM for network isolation |
-| `AZURE_DEPLOY_VPN` | `false` | Deploy VPN gateway |
-| `AI_VISION_ENABLED` | `false` | Enable AI Vision services |
-| `AOAI_MULTI_MODAL` | `false` | Enable multi-modal AI capabilities |
-| `FUNCTION_APP_HOST_PLAN` | `FlexConsumption` | Function app hosting plan (`FlexConsumption` or `Dedicated`) |
-| `FUNCTION_APP_SKU` | `FC1` | Function app SKU |
-| `VM_USER_PASSWORD` | - | Password for VM (required if `AZURE_DEPLOY_VM=true`) |
-
-### Allowed Azure OpenAI Locations
-
-- East US
-- East US 2
-- France Central
-- Germany West Central
-- Japan East
-- Korea Central
-- North Central US
-- Norway East
-- Poland Central
-- South Africa North
-- South Central US
-- South India
-- Southeast Asia
-- Spain Central
-- Sweden Central
-- Switzerland North
-- Switzerland West
-- UAE North
-- UK South
-- West Europe
-- West US
-- West US 3
-
-## Deployment Outputs
-
-After successful deployment, the script creates a `deployment-outputs.json` file containing:
-
-- Resource group name
-- Function app names and URLs
-- Storage account names
-- Azure OpenAI endpoint
-- Cosmos DB details
-- App Configuration name
-- Key Vault name
-
-## Resource Reuse
-
-You can reuse existing Azure resources by setting the appropriate reuse flags. This is useful for:
-
-- Sharing resources across environments
-- Reducing costs
-- Maintaining existing data
-
-Example:
-```bash
-export COSMOS_DB_REUSE=true
-export COSMOS_DB_RESOURCE_GROUP_NAME=rg-shared
-export COSMOS_DB_ACCOUNT_NAME=cosmos-shared
-export COSMOS_DB_DATABASE_NAME=shared-db
-```
-
-## Troubleshooting
-
-### Login Issues
-```bash
-az login
-az account set --subscription <subscription-id>
-```
-
-### Permission Errors
-Ensure you have:
-- Contributor or Owner role on the subscription
-- Ability to create role assignments
-- Ability to create service principals
-
-### Deployment Validation
-```bash
-# Validate the template without deploying
-az deployment sub validate \
-  --location eastus2 \
-  --template-file main.bicep \
-  --parameters environmentName=dev ...
-```
-
-### Check Deployment Status
-```bash
-# List recent deployments
-az deployment sub list --output table
-
-# Show specific deployment
-az deployment sub show --name <deployment-name>
-```
-
-## Clean Up
-
-To delete all resources:
-
-```bash
-# Delete the resource group
-az group delete --name <resource-group-name> --yes --no-wait
-```
-
-## Support
-
-For issues and questions:
-- Check the [troubleshooting guide](../docs/troubleShootingGuide.md)
-- Review deployment logs in `postprovision.log`
-- Check Azure Portal for deployment status
-
-## License
-
-See [LICENSE](../LICENSE) file in the root directory.
+Keep the test deployment running only as long as needed. Cleanup is a separate,
+explicit operation against the exact resource group created for that environment.
+The deployment hooks never delete unrelated resources or change access to them.
