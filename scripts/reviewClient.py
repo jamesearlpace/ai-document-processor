@@ -20,8 +20,9 @@ def verify_cli(tenant, subscription):
 
 class ReviewClient:
     def __init__(self, url, timeout_seconds=300, session=None, key=None, token=None):
-        if urlsplit(url).scheme != 'https':
-            raise ValueError('An HTTPS review API URL is required')
+        parsed = urlsplit(url)
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError('An HTTPS review API URL without credentials, query or fragment is required')
         if not 0 < timeout_seconds <= 3600:
             raise ValueError('Timeout must be between 0 and 3600 seconds')
         self.url = url.rstrip('/')
