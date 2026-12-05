@@ -3,7 +3,7 @@ import logging
 import azure.functions as func
 import azure.durable_functions as df
 from activities import runDocIntel, callAiFoundry, writeToBlob, speechToText, callFoundryMultiModal
-from activities import evaluateReview, updateReview, releaseReview
+from activities import evaluateReview, updateReview, releaseReview, notifyReview
 from configuration import Configuration
 from pipelineUtils.blob_functions import BlobMetadata
 from health import bp as health_routes
@@ -139,3 +139,4 @@ app.register_functions(evaluateReview.bp)
 app.register_functions(updateReview.bp)
 app.register_functions(releaseReview.bp)
 app.register_functions(review_routes)
+app.register_functions(notifyReview.bp)
