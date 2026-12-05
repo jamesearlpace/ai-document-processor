@@ -37,6 +37,16 @@ def live_build(args):
     return settings
 
 
+def make_credential(args):
+    from azure.identity import AzureCliCredential
+    account = cli_json(['account', 'show', '--query', '{id:id,tenantId:tenantId}'])
+    if account['id'] != args.subscription or account['tenantId'] != args.tenant:
+        raise ValueError('Active Azure CLI tenant/subscription differs from the requested environment')
+    # The baseline azure-identity version has no subscription constructor argument.
+    # Check the selected CLI subscription above, and bind token requests to this tenant.
+    return AzureCliCredential(tenant_id=args.tenant, process_timeout=90)
+
+
 def save_report(path, report):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + '.tmp')
@@ -47,14 +57,13 @@ def save_report(path, report):
 def run_eval(args):
     # An explicit tenant and CLI credential prevent a local corporate credential fallback.
     from azure.core.exceptions import ResourceNotFoundError
-    from azure.identity import AzureCliCredential
     from azure.storage.blob import BlobServiceClient
 
     if not all((args.tenant, args.subscription, args.storage, args.resource_group, args.app)):
         raise ValueError('Set tenant, subscription, storage, resource group and app explicitly or through environment')
     config = yaml.safe_load((args.golden / 'eval.yaml').read_text(encoding='utf-8'))['eval']
     live = live_build(args)
-    credential = AzureCliCredential(tenant_id=args.tenant, subscription=args.subscription, process_timeout=90)
+    credential = make_credential(args)
     storage = BlobServiceClient(f'https://{args.storage}.blob.core.windows.net', credential=credential,
                                 connection_timeout=30, read_timeout=60)
     run_id = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8]
