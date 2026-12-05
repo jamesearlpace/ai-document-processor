@@ -11,6 +11,9 @@ bp = df.Blueprint()
 def run(record: dict):
     result = write_record(record)
     event = record['history'][-1]
-    logging.info(json.dumps({'case_id': record['id'], 'event': event['event'],
-                             'status': record['status'], 'actor': event.get('actor')}))
+    log = {'case_id': record['id'], 'event': event['event'], 'status': record['status'],
+           'actor': event.get('actor'), 'utc': record['updated'], 'created': record['created']}
+    if event['event'] == 'approved':
+        log['corrected_fields'] = [item['field'] for item in record.get('corrections', [])]
+    logging.info(json.dumps(log))
     return result

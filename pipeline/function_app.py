@@ -5,11 +5,13 @@ import azure.durable_functions as df
 from activities import runDocIntel, callAiFoundry, writeToBlob, speechToText, callFoundryMultiModal
 from activities import evaluateReview, updateReview, releaseReview, notifyReview
 from configuration import Configuration
-from pipelineUtils.blob_functions import BlobMetadata
+from pipelineUtils.blob_functions import BlobMetadata, blob_service_client
 from health import bp as health_routes
 from review_api import bp as review_routes
 from pipelineUtils.review_settings import read_review_settings, source_name
 from pipelineUtils.review_flow import begin_review, run_step, review_gate, finish_case, CaseEnded
+from pipelineUtils.review_start import start_case
+from maintenance import bp as maintenance_routes
 
 config = Configuration()
 app = df.DFApp(http_auth_level=func.AuthLevel.FUNCTION)
@@ -31,7 +33,7 @@ def snapshot_input(blob):
 
 async def _handle_blob_trigger(blob, client):
     metadata = BlobMetadata(name=blob.name, container='bronze', uri=blob.uri)
-    instance_id = await client.start_new('process_blob', client_input=snapshot_input(metadata.to_dict()))
+    instance_id = await start_case(client, snapshot_input(metadata.to_dict()), blob_service_client)
     logging.info('Started document case %s', instance_id)
 
 
@@ -60,7 +62,7 @@ async def start_orchestrator_http(req: func.HttpRequest, client):
     except ValueError:
         return func.HttpResponse('A JSON object with a document name is required.', status_code=400)
     blob = snapshot_input({'name': body['name'], 'container': 'bronze', 'uri': body.get('uri')})
-    instance_id = await client.start_new('process_blob', client_input=blob)
+    instance_id = await start_case(client, blob, blob_service_client)
     return client.create_check_status_response(req, instance_id)
 
 
@@ -68,8 +70,10 @@ def process_document(context):
     blob = context.get_input()
     settings = blob.get('settings', {})
     subject = {'document_name': source_name(blob['name'], blob['container']), 'container': blob['container'],
+               'source_etag': blob.get('source_etag'),
                'silver_container': settings.get('output_container', 'silver'),
-               'silver_path': writeToBlob.output_path(blob['name'], blob['container'], settings.get('keep_folders', False))}
+               'silver_path': writeToBlob.output_path(blob['name'], blob['container'],
+                    settings.get('keep_folders', False), blob.get('review_version'))}
     ctl = begin_review(context, blob.get('review'), subject)
     try:
         return (yield from process_steps(context, blob, settings, ctl))
@@ -105,15 +109,16 @@ def process_steps(context, blob, settings, ctl):
     written = yield from run_step(context, ctl, 'writeToBlob', {
         'json_str': output, 'blob_name': blob['name'], 'source_container': blob['container'],
         'final_output_container': settings.get('output_container', 'silver'),
-        'keep_folders': settings.get('keep_folders', False)})
+        'keep_folders': settings.get('keep_folders', False), 'review_version': blob.get('review_version')})
     if ctl['enabled']:
-        checked = yield from run_step(context, ctl, 'evaluateReview', {'output': output, 'rules': ctl['rules']})
+        checked = yield from run_step(context, ctl, 'evaluateReview', {
+            'output': output, 'rules': ctl['rules'], 'case_id': context.instance_id})
         gate = yield from review_gate(context, ctl, checked['output'], checked['reasons'])
         if gate['status'] != 'approved':
             return {'case_id': context.instance_id, 'status': gate['status']}
         released = yield from run_step(context, ctl, 'releaseReview', {
             'case_id': context.instance_id, 'container': ctl['settings']['release_container'],
-            'path': source_name(blob['name'], blob['container']) + '-output.json',
+            'path': writeToBlob.output_path(blob['name'], blob['container'], True, blob.get('review_version')),
             'output': gate['output'], 'released_by': gate['released_by'],
             'rules_version': ctl['settings']['rules_version'],
             'released_at': context.current_utc_datetime.isoformat()})
@@ -140,3 +145,4 @@ app.register_functions(updateReview.bp)
 app.register_functions(releaseReview.bp)
 app.register_functions(review_routes)
 app.register_functions(notifyReview.bp)
+app.register_functions(maintenance_routes)
