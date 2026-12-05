@@ -79,6 +79,12 @@ param logContent bool = false
 @description('Keep source folders and extensions in silver output paths.')
 param outputKeepFolders bool = false
 
+@description('Enable the durable human review gate. Off preserves the original silver-only flow.')
+param humanReviewEnabled bool = false
+param reviewContainerName string = 'reviews'
+param reviewConfigFile string = 'review.yaml'
+param releaseContainer string = 'gold'
+
 // PricipalId that will have access to KeyVault secrets, this is automatically set by the 'azd' tool to the principal runing azd
 @description('Id of the user or app to assign application roles')
 param principalId string = ''
@@ -303,6 +309,26 @@ module appInsights './modules/management_governance/application-insights.bicep' 
 // ]
 
 var appSettings = [
+  {
+    name: 'HUMAN_REVIEW_ENABLED'
+    value: string(humanReviewEnabled)
+  }
+  {
+    name: 'COSMOS_DB_REVIEWS_CONTAINER'
+    value: reviewContainerName
+  }
+  {
+    name: 'REVIEW_CONFIG_FILE'
+    value: reviewConfigFile
+  }
+  {
+    name: 'RELEASE_CONTAINER'
+    value: releaseContainer
+  }
+  {
+    name: 'REVIEW_AUTH_MODE'
+    value: 'key'
+  }
   {
     name: 'AOAI_MULTI_MODAL'
     value: string(multiModal)
@@ -610,6 +636,17 @@ module cosmos './modules/db/cosmos.bicep' = {
 }
 
 // 2. AI Foundry (replacing Azure OpenAI)
+module reviews './modules/db/reviews.bicep' = {
+  name: 'review-records'
+  scope: resourceGroup((_azureReuseConfig.?cosmosDbReuse ?? false) ? _azureReuseConfig.existingCosmosDbResourceGroupName : resourceGroup().name)
+  params: {
+    accountName: cosmos.outputs.accountName
+    databaseName: cosmos.outputs.databaseName
+    containerName: reviewContainerName
+  }
+}
+
+// Model resources also serve the review-disabled pipeline.
 // Migration: Using AVM pattern module with includeAssociatedResources: false
 // Note: baseName max 12 chars, so using substring of suffix
 var aiFoundryBaseName = substring(suffix, 0, 12)
@@ -1005,6 +1042,11 @@ module uaiFrontendMsi './modules/security/managed-identity.bicep' = {
 
 
 var commonAppSettings = {
+  HUMAN_REVIEW_ENABLED: string(humanReviewEnabled)
+  COSMOS_DB_REVIEWS_CONTAINER: reviewContainerName
+  REVIEW_CONFIG_FILE: reviewConfigFile
+  RELEASE_CONTAINER: releaseContainer
+  REVIEW_AUTH_MODE: 'key'
   AOAI_MULTI_MODAL: string(multiModal)
   AI_VISION_ENABLED: string(ai_vision_enabled)
   LOG_CONTENT: string(logContent)
