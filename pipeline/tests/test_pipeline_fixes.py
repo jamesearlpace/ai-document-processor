@@ -1,0 +1,190 @@
+"""Regression tests exercise real helpers; service boundaries are replaced with fakes."""
+import base64
+import importlib
+import importlib.util
+import logging
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+
+import fitz
+import pytest
+
+
+@pytest.fixture
+def runtime(monkeypatch):
+    values = {'PROMPT_FILE': 'prompts.yaml', 'OPENAI_API_BASE': 'https://example.invalid',
+              'OPENAI_MODEL': 'example', 'LOG_CONTENT': 'false'}
+
+    class Config:
+        credential = object()
+
+        def get_value(self, key, default=None):
+            return values.get(key, default)
+
+        def read_env_boolean(self, key, default=False):
+            return str(values.get(key, default)).lower() == 'true'
+
+    configuration = ModuleType('configuration')
+    configuration.Configuration = Config
+    monkeypatch.setitem(sys.modules, 'configuration', configuration)
+    blobs = ModuleType('pipelineUtils.blob_functions')
+    blobs.BlobMetadata = lambda **kwargs: SimpleNamespace(to_dict=lambda: kwargs)
+    blobs.get_blob_content = lambda *args: b'system_prompt: extract\nuser_prompt: invoice\n'
+    blobs.write_to_blob = lambda *args: True
+    monkeypatch.setitem(sys.modules, 'pipelineUtils.blob_functions', blobs)
+    db = ModuleType('pipelineUtils.db')
+    db.save_chat_message = lambda *args: None
+    monkeypatch.setitem(sys.modules, 'pipelineUtils.db', db)
+    names = ['pipelineUtils.content_logging', 'pipelineUtils.prompts', 'pipelineUtils.azure_openai',
+             'activities.callAiFoundry', 'activities.callFoundryMultiModal', 'activities.runDocIntel',
+             'activities.writeToBlob', 'activities.speechToText', 'function_app']
+    loaded = {}
+    for name in names:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+        loaded[name] = importlib.import_module(name)
+    yield SimpleNamespace(values=values, modules=loaded, blobs=blobs)
+    for name in names:
+        sys.modules.pop(name, None)
+
+
+def test_blank_document_has_empty_text(runtime):
+    module = runtime.modules['activities.runDocIntel']
+    assert module.paragraphs_text(SimpleNamespace(paragraphs=None)) == ''
+    assert module.paragraphs_text(SimpleNamespace(paragraphs=[])) == ''
+
+
+def test_cosmos_prompt_setting_is_actionable(runtime):
+    with pytest.raises(ValueError, match='PROMPT_FILE=COSMOS is unsupported'):
+        runtime.modules['pipelineUtils.prompts'].load_prompts('COSMOS')
+
+
+@pytest.mark.parametrize('extension', ['pdf', 'png', 'jpg'])
+def test_multimodal_converts_supported_inputs_to_png(runtime, monkeypatch, extension):
+    module = runtime.modules['activities.callFoundryMultiModal']
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((50, 60), 'ZEBRA-image-regression')
+    content = doc.tobytes() if extension == 'pdf' else page.get_pixmap().tobytes(extension)
+    monkeypatch.setattr(module, 'get_blob_content', lambda *args: content)
+    images = module.convert_to_base64_images({'name': 'bronze/folder/test.' + extension, 'container': 'bronze'})
+    assert len(images) == 1
+    assert base64.b64decode(images[0]).startswith(b'\x89PNG')
+
+
+def test_openai_receives_images_in_user_message(runtime, monkeypatch):
+    module = runtime.modules['pipelineUtils.azure_openai']
+    calls = []
+    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{}'))],
+                               usage=SimpleNamespace(prompt_tokens=1, completion_tokens=2, total_tokens=3), model='example')
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        return response
+
+    monkeypatch.setattr(module, 'get_bearer_token_provider', lambda *args: lambda: 'synthetic-token')
+    monkeypatch.setattr(module, 'AzureOpenAI', lambda **kwargs: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    assert module.run_prompt('case', 'system', 'read', base64_images=['aW1hZ2U=']) == '{}'
+    assert calls[0]['messages'][1]['content'][1] == {
+        'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,aW1hZ2U='}}
+
+
+def test_content_logging_requires_opt_in(runtime, caplog):
+    module = runtime.modules['pipelineUtils.content_logging']
+    with caplog.at_level(logging.INFO):
+        module.log_content('document', 'ZEBRA-hidden')
+        assert 'ZEBRA-hidden' not in caplog.text
+        runtime.values['LOG_CONTENT'] = 'true'
+        module.log_content('document', 'ZEBRA-visible')
+        assert 'ZEBRA-visible' in caplog.text
+
+
+def test_output_naming_preserves_compatibility_and_separates_folders(runtime):
+    path = runtime.modules['activities.writeToBlob'].output_path
+    assert path('bronze/a/x.pdf') == 'x-output.json'
+    assert path('a/x.pdf', keep_folders=True) == 'a/x.pdf-output.json'
+    assert path('b/x.pdf', keep_folders=True) == 'b/x.pdf-output.json'
+    assert path('a/x.docx', keep_folders=True) == 'a/x.docx-output.json'
+
+
+class Context:
+    instance_id = 'case-test'
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.calls = []
+        self.status = None
+
+    def get_input(self):
+        return {'name': 'a/x.pdf', 'container': 'bronze', 'settings': self.settings}
+
+    def call_activity_with_retry(self, name, retry, payload):
+        self.calls.append((name, payload))
+        return name
+
+    def set_custom_status(self, status):
+        self.status = status
+
+
+def test_review_off_text_path_retains_baseline_sequence(runtime):
+    context = Context({})
+    flow = runtime.modules['function_app'].process_document(context)
+    assert next(flow) == 'runDocIntel'
+    assert flow.send('extracted') == 'callAoai'
+    assert flow.send('{"total":12}') == 'writeToBlob'
+    with pytest.raises(StopIteration) as stopped:
+        flow.send({'success': True})
+    assert stopped.value.value['text_result'] == '{"total":12}'
+    assert context.calls[-1][1]['keep_folders'] is False
+    assert context.calls[-1][1]['final_output_container'] == 'silver'
+
+
+def test_multimodal_calls_model_once(runtime):
+    context = Context({'multi_modal': True})
+    flow = runtime.modules['function_app'].process_document(context)
+    assert next(flow) == 'callAoaiMultiModal'
+    assert flow.send('{}') == 'writeToBlob'
+    with pytest.raises(StopIteration):
+        flow.send({'success': True})
+    assert [name for name, _ in context.calls] == ['callAoaiMultiModal', 'writeToBlob']
+
+
+def test_unsupported_vision_has_clear_status(runtime):
+    context = Context({'ai_vision': True})
+    flow = runtime.modules['function_app'].process_document(context)
+    with pytest.raises(StopIteration) as stopped:
+        next(flow)
+    assert 'AI_VISION_ENABLED' in stopped.value.value['error']
+    assert context.status['status'] == 'unsupported_configuration'
+    assert context.calls == []
+
+
+def test_settings_are_read_before_orchestration(runtime):
+    module = runtime.modules['function_app']
+    runtime.values['AOAI_MULTI_MODAL'] = 'true'
+    captured = module.snapshot_input({'name': 'a.pdf', 'container': 'bronze'})
+    runtime.values['AOAI_MULTI_MODAL'] = 'false'
+    assert captured['settings']['multi_modal'] is True
+
+
+def test_configuration_failure_never_exposes_connection_string(monkeypatch, caplog):
+    path = Path(__file__).parents[1] / 'configuration/configuration.py'
+    spec = importlib.util.spec_from_file_location('isolated_configuration', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.delenv('APP_CONFIGURATION_URI', raising=False)
+    monkeypatch.delenv('AZURE_FUNCTIONS_ENVIRONMENT', raising=False)
+    secret = 'Endpoint=https://synthetic.invalid;Id=synthetic;Secret=ZEBRA-not-a-credential'
+    monkeypatch.setenv('AZURE_APPCONFIG_CONNECTION_STRING', secret)
+    monkeypatch.setattr(module, 'ManagedIdentityCredential', lambda **kwargs: object())
+
+    def fail(**kwargs):
+        raise ValueError(secret)
+
+    monkeypatch.setattr(module, 'load', fail)
+    with pytest.raises(RuntimeError) as caught:
+        module.Configuration()
+    assert secret not in str(caught.value)
+    assert secret not in caplog.text
+    assert caught.value.__suppress_context__
