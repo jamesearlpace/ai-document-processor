@@ -26,7 +26,8 @@ def main():
         p.error('Each role must have the form Review.Name')
 
     def az(*words):
-        result = subprocess.run([shutil.which('az') or 'az', *words, '--subscription', args.subscription,
+        scope_flags = [] if words[:2] == ('account', 'show') else ['--subscription', args.subscription]
+        result = subprocess.run([shutil.which('az') or 'az', *words, *scope_flags,
                                  '--only-show-errors', '-o', 'json'], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=180)
         if result.returncode:

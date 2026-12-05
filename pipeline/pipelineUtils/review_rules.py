@@ -1,5 +1,7 @@
 """Pure JSON review rules. Unreadable values require a person."""
 import json
+import hashlib
+import math
 from decimal import InvalidOperation
 from pipelineUtils.field_diff import number
 
@@ -38,7 +40,15 @@ def matches(value, op, expected=None):
     raise ValueError('Unknown rule operator')
 
 
-def evaluate(output, rules):
+def sampled(case_id, percent):
+    if percent <= 0:
+        return False
+    if percent >= 100:
+        return True
+    return int(hashlib.sha256(str(case_id).encode()).hexdigest()[:16], 16) / (2 ** 64) * 100 < percent
+
+
+def evaluate(output, rules, case_id=''):
     try:
         value = json.loads(output) if isinstance(output, str) else output
         json.dumps(value, allow_nan=False)
@@ -50,11 +60,18 @@ def evaluate(output, rules):
         return {'output': output, 'needs_review': True, 'reasons': [{'reason': 'invalid_json'}]}
     if not isinstance(rules, dict) or not isinstance(rules.get('when_any', []), list):
         return {'output': value, 'needs_review': True, 'reasons': [{'reason': 'invalid_rules'}]}
+    try:
+        percent = float(rules.get('sample_percent', 0))
+        if not math.isfinite(percent) or not 0 <= percent <= 100:
+            raise ValueError('Invalid audit sample')
+    except (ValueError, TypeError):
+        return {'output': value, 'needs_review': True, 'reasons': [{'reason': 'invalid_audit_sample'}]}
     mode = rules.get('mode', 'rules')
     if mode == 'always':
         return {'output': value, 'needs_review': True, 'reasons': [{'reason': rules.get('configuration_error', 'always')}]}
     if mode == 'never':
-        return {'output': value, 'needs_review': False, 'reasons': []}
+        reasons = [{'reason': 'audit_sample'}] if sampled(case_id, percent) else []
+        return {'output': value, 'needs_review': bool(reasons), 'reasons': reasons}
     if mode != 'rules':
         return {'output': value, 'needs_review': True, 'reasons': [{'reason': 'invalid_review_mode'}]}
     reasons = []
@@ -75,6 +92,11 @@ def evaluate(output, rules):
                     reasons.append(reason)
                     break
         except (ValueError, TypeError, InvalidOperation, OverflowError):
-            reasons.append({'reason': 'unreadable_rule_value', 'rule': index,
-                            'field': rule.get('field') if isinstance(rule, dict) else None})
+            reason = {'reason': 'unreadable_rule_value', 'rule': index,
+                      'field': rule.get('field') if isinstance(rule, dict) else None}
+            if isinstance(rule, dict) and rule.get('approver_role'):
+                reason['approver_role'] = rule['approver_role']
+            reasons.append(reason)
+    if not reasons and sampled(case_id, percent):
+        reasons.append({'reason': 'audit_sample'})
     return {'output': value, 'needs_review': bool(reasons), 'reasons': reasons}
