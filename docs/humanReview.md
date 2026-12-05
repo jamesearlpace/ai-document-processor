@@ -25,9 +25,9 @@ can deploy `infra/modules/db/reviews.bicep` separately, supplying `accountName` 
 | `RELEASE_CONTAINER` | `gold` |
 | `REVIEW_AUTH_MODE` | `key` |
 
-This version implements function-key authorization. Treat a key holder as an
-operator: the caller supplies the audit actor, which is not an independently
-verified identity. Do not expose a function key to an untrusted browser client.
+In key mode, treat a key holder as an operator: the caller supplies the audit
+actor, which is not an independently verified identity. Do not expose a function
+key to an untrusted browser client. Entra mode uses the platform identity instead.
 
 The rule file has a `review` mapping. `mode` is `always`, `never` or `rules`.
 `when_any` tests dotted field paths, including any object in a list. Supported
@@ -94,3 +94,108 @@ events are durable; deploying incompatible orchestrator code is a different acti
 
 Evaluation inputs under `_eval/` bypass review and release. See
 [evaluation.md](evaluation.md) for the isolated golden evaluation procedure.
+
+## Entra identity and roles
+
+The app uses [App Service Authentication](https://learn.microsoft.com/azure/app-service/overview-authentication-authorization)
+to validate tokens and browser sessions. The platform allows anonymous requests
+through so Event Grid can still reach its key-protected webhook. Each review
+route then requires the platform's signed-in principal. Never enable
+`REVIEW_AUTH_MODE=entra` on a host without the matching platform authentication
+configuration. Never use a local reverse proxy that trusts caller-supplied
+identity headers.
+
+Create the application with an administrator in the intended tenant. Supply the
+existing subscription and azd environment explicitly; the script refuses a CLI
+tenant/subscription mismatch and never signs anyone in. Its private state file
+allows interrupted application creation to be reconciled before another create.
+
+```powershell
+python scripts/setupReviewAuth.py --tenant $env:AZURE_TENANT_ID --subscription $env:AZURE_SUBSCRIPTION_ID --environment $env:AZURE_ENV_NAME --hostname $env:FUNCTION_HOSTNAME --role Review.Finance
+```
+
+The PowerShell and Bash entry points are `scripts/setupReviewAuth.ps1` and
+`scripts/setupReviewAuth.sh`, with the same arguments. The script creates only its
+new registration and service principal and stores `REVIEW_AUTH_CLIENT_ID` in the
+selected environment. The default supports bearer-token API callers. Add
+`--vault <owned-vault-name>` for browser sign-in: it creates a 30-day credential,
+stores it in Key Vault, and publishes `REVIEW_AUTH_SECRET_URI`. The deployer's
+identity needs permission to write that vault; the app's managed identity needs
+permission to read the secret. Rotate the credential before its recorded expiry.
+An interrupted secret operation stops for reconciliation rather than creating
+unbounded new credentials.
+
+Deploy the main Bicep with those values. Existing installations can apply
+`infra/modules/security/review-auth.bicep`, then set `REVIEW_AUTH_MODE=entra`.
+For browser sign-in, also set `REVIEW_AUTH_CLIENT_SECRET` to the Key Vault reference
+and pass that setting name to the module. Restart after changing settings and
+check the input snapshot of a new case: an ARM readback can precede worker refresh.
+
+Assign app roles in Entra to users, groups or application service principals:
+
+| Operation | Required role |
+| --- | --- |
+| List, read, download, page | `Review.Approver` or `Review.Operator` |
+| Approve or reject | `Review.Approver`, plus every matched rule's `approver_role` |
+| Retry or cancel | `Review.Operator` |
+
+A caller without a sign-in gets 401; a signed-in caller without the required
+role gets 403. The audit actor is the principal's object ID, even if the request
+body supplies another name. Two approvals must come from distinct object IDs.
+A second approval from the same identity returns 409. If a second person changes
+the proposed content, earlier approvals are cleared so both approve the same revision.
+
+For a bearer token acquired for `api://<application-client-id>`:
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:REVIEW_ACCESS_TOKEN" }
+Invoke-RestMethod -Method Get -Uri "$env:REVIEW_URL/reviews?status=awaiting_review&limit=50" -Headers $headers -TimeoutSec 30
+```
+
+## Optional page and notifications
+
+Set `REVIEW_PAGE_ENABLED=true` to serve `/api/review`; the default is 404. The
+page uses the same permissions as the API. In browser mode, first visit
+`https://<function-host>/.auth/login/aad?post_login_redirect_uri=/api/review`.
+It lists cases, downloads the original, edits proposed JSON, and submits the
+four commands. Key-mode users can enter a key held only in page memory. The
+server still enforces permissions; hiding a button is not authorization.
+
+`REVIEW_NOTIFY_URL` is optional. Store its HTTPS address in Key Vault and set
+`REVIEW_NOTIFY_SECRET_URI` for Bicep, or configure an equivalent Key Vault app
+setting reference. The address is read inside the activity and is never saved
+in the orchestration input. The trigger snapshots whether notifications are on.
+An unresolved reference or a delivery error is retried and recorded as
+`notification_failed`; review can still finish. Receivers should deduplicate the
+stable `notification_id` or `Idempotency-Key` header.
+
+Events are `opened`, `step_failed`, `reminder` and `closed`. Messages contain the
+case ID, filename, status, due date, rule names/operators and API/page links.
+They exclude observed field values, original/model output, corrections and
+comments. Filenames can themselves be sensitive, so choose the receiver accordingly.
+`remind_every_hours` accepts decimals and is capped to a 24-hour timer tick;
+the final timeout wins over another reminder. Evaluation never calls this activity.
+
+For private networking, reviewers must reach the app through the customer's
+approved network path. Allow the chosen webhook destination through outbound
+controls. A public Power Automate flow cannot directly call a private app;
+use a network-integrated Logic App or an appropriate API Management deployment.
+
+## Teams recipe
+
+This connection needs a person to create and authorize the Power Automate flow.
+
+1. Add an HTTP request trigger for the notification metadata above. Store its
+   callback address in Key Vault as the notification secret.
+2. On `opened` or `reminder`, post an Adaptive Card to the chosen Teams channel.
+   Show the filename, reasons without values, due time, and review-page link.
+3. Use the responder's delegated Entra identity to call the decision route with
+   Approve or Reject. An application credential represents the application,
+   not the Teams responder; do not pass a typed name as proof of identity.
+4. For corrections, send the reviewer to the page. Display 409 as an already
+   decided case, and reconcile a 503 acknowledgement timeout by reading the case.
+5. On `closed`, update the card with the final status. Deduplicate notification IDs.
+
+Validate the flow's connection identity and role assignments with two different
+reviewers before using two-person approval. The repository's unit tests do not
+prove a human Teams or browser experience.

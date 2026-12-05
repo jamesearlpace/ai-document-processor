@@ -93,6 +93,18 @@
         "outputKeepFolders": {
             "value": "${OUTPUT_KEEP_FOLDERS=false}"
         },
+        "reviewAuthClientId": {
+            "value": "${REVIEW_AUTH_CLIENT_ID=}"
+        },
+        "reviewAuthSecretUri": {
+            "value": "${REVIEW_AUTH_SECRET_URI=}"
+        },
+        "reviewNotifySecretUri": {
+            "value": "${REVIEW_NOTIFY_SECRET_URI=}"
+        },
+        "reviewPageEnabled": {
+            "value": "${REVIEW_PAGE_ENABLED=false}"
+        },
         "humanReviewEnabled": {
             "value": "${HUMAN_REVIEW_ENABLED=false}"
         },
