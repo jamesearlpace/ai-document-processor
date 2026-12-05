@@ -95,6 +95,18 @@
         },
         "outputKeepFolders": {
             "value": "${OUTPUT_KEEP_FOLDERS=false}"
+        },
+        "humanReviewEnabled": {
+            "value": "${HUMAN_REVIEW_ENABLED=false}"
+        },
+        "reviewContainerName": {
+            "value": "${COSMOS_DB_REVIEWS_CONTAINER=reviews}"
+        },
+        "reviewConfigFile": {
+            "value": "${REVIEW_CONFIG_FILE=review.yaml}"
+        },
+        "releaseContainer": {
+            "value": "${RELEASE_CONTAINER=gold}"
         }
     }
 }
