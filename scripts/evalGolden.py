@@ -61,6 +61,9 @@ def run_eval(args):
 
     if not all((args.tenant, args.subscription, args.storage, args.resource_group, args.app)):
         raise ValueError('Set tenant, subscription, storage, resource group and app explicitly or through environment')
+    if getattr(args, 'transport', 'sdk') == 'cli':
+        from eval_cli import run_eval as run_cli_eval
+        return run_cli_eval(args)
     config = yaml.safe_load((args.golden / 'eval.yaml').read_text(encoding='utf-8'))['eval']
     live = live_build(args)
     credential = make_credential(args)
@@ -180,6 +183,8 @@ def parser():
     result.add_argument('--compare', type=Path)
     result.add_argument('--prompt', type=Path, help='Run-specific prompt; never replaces the live prompt')
     result.add_argument('--timeout-seconds', type=float)
+    result.add_argument('--transport', choices=['sdk', 'cli'], default='sdk',
+                        help='Explicit storage client; both use the checked Azure CLI identity')
     result.add_argument('--tenant', default=os.getenv('AZURE_TENANT_ID'))
     result.add_argument('--subscription', default=os.getenv('AZURE_SUBSCRIPTION_ID'))
     result.add_argument('--storage', default=os.getenv('AZURE_STORAGE_ACCOUNT'))

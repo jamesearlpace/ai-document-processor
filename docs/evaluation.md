@@ -47,6 +47,13 @@ python scripts/evalGolden.py --report eval-reports/current.json
 python scripts/evalGolden.py --report eval-reports/next.json --compare eval-reports/current.json
 ```
 
+If the Python Storage SDK cannot connect from the evaluation host but normal
+Azure CLI storage commands can, select `--transport cli`. This uses the same
+checked tenant, subscription, live pipeline and scorer, with CLI batch transfers.
+It neither changes network rules nor falls back to account keys. The report saves
+the complete CLI command output. The default remains `--transport sdk`. Confirm
+that the chosen client can reach the intended storage account before a load run.
+
 The script uploads unique paths under `_eval/`, waits for output, prints scores
 per field, saves complete output and deletes only files belonging to that run.
 It recognizes both the original flat output names and folder-preserving names.
