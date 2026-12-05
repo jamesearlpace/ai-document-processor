@@ -10,6 +10,7 @@ from activities import runDocIntel, callAiFoundry, writeToBlob, speechToText, ca
 from configuration import Configuration
 
 from pipelineUtils.blob_functions import BlobMetadata
+from health import bp as health_routes
 
 config = Configuration()
 
@@ -219,3 +220,4 @@ app.register_functions(callAiFoundry.bp)
 app.register_functions(writeToBlob.bp)
 app.register_functions(speechToText.bp)
 app.register_functions(callFoundryMultiModal.bp)
+app.register_functions(health_routes)

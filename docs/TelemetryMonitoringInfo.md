@@ -7,8 +7,8 @@ This project has enhanced tracing enabled in `pipeline/host.json` for better obs
   "extensions": {
     "durableTask": {
       "tracing": {
-        "traceInputsAndOutputs": true,
-        "traceReplayEvents": true,
+        "traceInputsAndOutputs": false,
+        "traceReplayEvents": false,
         "distributedTracingEnabled": true,
         "version": "V2"
       }
@@ -26,8 +26,8 @@ This project has enhanced tracing enabled in `pipeline/host.json` for better obs
 
 | Setting                       | Value           | What It Enables                                                               |
 | ----------------------------- | --------------- | ----------------------------------------------------------------------------- |
-| `traceInputsAndOutputs`     | `true`        | Logs actual data passed to/from activities (prompts, payloads, blob URIs)     |
-| `traceReplayEvents`         | `true`        | Logs orchestrator replay events showing retry attempts and re-execution flow  |
+| `traceInputsAndOutputs`     | `false`        | Disables activity payload logging by default     |
+| `traceReplayEvents`         | `false`        | Disables replay-event logging by default  |
 | `distributedTracingEnabled` | `true`        | Correlates ALL traces with a single `operation_Id` for end-to-end debugging |
 | `version`                   | `V2`          | Uses newer tracing format with better App Insights integration                |
 | `Host.Triggers.DurableTask` | `Information` | More detailed trigger-level logging                                           |
@@ -75,10 +75,10 @@ traces
 | take 50
 ```
 
-#### Query 4: View Activity Inputs/Outputs
+#### Query 4: Check for unexpected activity payload logging
 
 ```kusto
-// See actual data passed to activities (enabled by traceInputsAndOutputs)
+// Expected to return no activity payloads with the default settings
 traces 
 | where timestamp > ago(1h)
 | where message contains "Input:" or message contains "Output:"
@@ -86,9 +86,9 @@ traces
 | order by timestamp desc
 ```
 
-### Sample End-to-End Trace Output
+### Example of historical verbose tracing
 
-With enhanced tracing, you'll see the complete flow in App Insights:
+The following illustrates older verbose logging. Content is no longer logged by default:
 
 ```
 Timestamp   | Type       | Name                        | Message
@@ -218,7 +218,7 @@ If not specified, it defaults to the **Function App name**.
 
 For this project (ADP-Durable), check:
 
-- [host.json](../ADPG-Durable/ai-document-processor/pipeline/host.json)
+- [host.json](../pipeline/host.json)
 
 ## Troubleshooting
 
