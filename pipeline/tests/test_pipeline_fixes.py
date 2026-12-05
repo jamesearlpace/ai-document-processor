@@ -188,3 +188,29 @@ def test_configuration_failure_never_exposes_connection_string(monkeypatch, capl
     assert secret not in str(caught.value)
     assert secret not in caplog.text
     assert caught.value.__suppress_context__
+
+
+def test_configuration_connection_fallback_loads_without_logging_value(monkeypatch, caplog):
+    path = Path(__file__).parents[1] / 'configuration/configuration.py'
+    spec = importlib.util.spec_from_file_location('fallback_configuration', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.delenv('APP_CONFIGURATION_URI', raising=False)
+    monkeypatch.delenv('AZURE_FUNCTIONS_ENVIRONMENT', raising=False)
+    fake = 'Endpoint=https://synthetic.invalid;Id=synthetic;Secret=ZEBRA-not-a-credential'
+    monkeypatch.setenv('AZURE_APPCONFIG_CONNECTION_STRING', fake)
+    monkeypatch.setattr(module, 'ManagedIdentityCredential', lambda **kwargs: object())
+    calls = []
+
+    def load(**kwargs):
+        calls.append(kwargs)
+        return {'fallback_setting': 'loaded'}
+
+    monkeypatch.setattr(module, 'load', load)
+    with caplog.at_level('INFO'):
+        config = module.Configuration()
+    assert config.get_value('fallback_setting') == 'loaded'
+    assert len(calls) == 1
+    assert calls[0]['connection_string'] == fake
+    assert 'endpoint' not in calls[0]
+    assert fake not in caplog.text

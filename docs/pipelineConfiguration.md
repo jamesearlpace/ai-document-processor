@@ -23,6 +23,16 @@ App Configuration values. App settings take precedence unless
 `AZURE_TENANT_ID` and an authenticated Azure CLI profile. Hosted workers use only
 their managed identity. Configuration errors do not include connection strings.
 
+The original configuration code logged the App Configuration connection string
+only in its fallback path, after the endpoint attempt was unavailable or failed.
+A standard deployment uses the endpoint and managed identity successfully, so it
+does not reach that logging path. The fix removes connection-string logging from
+the fallback, including local setups that supply a connection string. The local
+regression check removes `APP_CONFIGURATION_URI`, supplies a fake connection
+string, verifies that the loader receives it, and captures the logs. The same
+check against the baseline demonstrates that it can detect the leak. No real
+credential is needed for this test.
+
 `PROMPT_FILE=COSMOS` is unsupported and reports the setting by name. Use the YAML
 prompt in the configured prompt container instead. Blank Document Intelligence
 results are treated as empty text.
