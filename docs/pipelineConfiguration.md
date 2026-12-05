@@ -32,8 +32,13 @@ The main infrastructure template exposes `multiModal`, `ai_vision_enabled`,
 preserving its runtime settings, use the smaller template:
 
 ```powershell
-az deployment group create --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name pipeline-options --template-file infra/pipeline-settings.bicep --parameters functionAppName=$env:PROCESSING_FUNCTION_APP_NAME buildCommit=$env:BUILD_COMMIT multiModal=true
+python scripts/configurePipeline.py --subscription $env:AZURE_SUBSCRIPTION_ID --tenant $env:AZURE_TENANT_ID --resource-group $env:AZURE_RESOURCE_GROUP --app $env:PROCESSING_FUNCTION_APP_NAME --build-commit $env:BUILD_COMMIT --multi-modal
 ```
+
+The helper supplies existing settings as a secure deployment parameter and removes
+its temporary parameter file when the command exits. It requires an existing CLI
+sign-in and never changes the selected account. Do not run concurrent setting
+updates against the same app.
 
 Run `python -m pytest -q` and `python -m ruff check .` before deployment. The unit
 tests cover blank extraction, image conversion, configuration errors, routing,
