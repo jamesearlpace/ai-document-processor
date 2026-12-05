@@ -15,6 +15,7 @@ def strip_json_fence(value):
 @bp.function_name('callAoai')
 @bp.activity_trigger(input_name='inputData')
 def run(inputData: dict):
-    prompt = load_prompts()
+    prompt = load_prompts(inputData.get('prompt_file'), fallback=bool(inputData.get('prompt_file')))
     user = prompt['user_prompt'] + '\n\n' + inputData.get('text_result', '')
-    return strip_json_fence(run_prompt(inputData['instance_id'], prompt['system_prompt'], user))
+    return strip_json_fence(run_prompt(inputData['instance_id'], prompt['system_prompt'], user,
+                                      response_schema=prompt.get('response_schema')))

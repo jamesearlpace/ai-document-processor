@@ -1,5 +1,6 @@
 """Load customer prompts from the configured blob."""
 import yaml
+from azure.core.exceptions import ResourceNotFoundError
 from configuration import Configuration
 from pipelineUtils.blob_functions import get_blob_content
 
@@ -16,10 +17,15 @@ def load_prompts_from_blob(prompt_file):
     return prompts
 
 
-def load_prompts(prompt_file=None):
+def load_prompts(prompt_file=None, fallback=False):
     prompt_file = prompt_file or config.get_value('PROMPT_FILE')
     if not prompt_file:
         raise ValueError('PROMPT_FILE is not set')
     if prompt_file.upper() == 'COSMOS':
         raise ValueError('PROMPT_FILE=COSMOS is unsupported; use a YAML blob path in the prompts container')
-    return load_prompts_from_blob(prompt_file)
+    try:
+        return load_prompts_from_blob(prompt_file)
+    except ResourceNotFoundError:
+        if not fallback:
+            raise
+        return load_prompts()
