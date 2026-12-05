@@ -56,8 +56,8 @@ class Context:
         self.status = status
 
 
-def tiny_workflow(context, rules=None, reasons=None):
-    ctl = begin_review(context, {'enabled': True, 'rules': rules or {'timeout_hours': .001}}, {'title': 'A generic job'})
+def tiny_workflow(context, rules=None, reasons=None, settings=None):
+    ctl = begin_review(context, {'enabled': True, 'rules': rules or {'timeout_hours': .001}, **(settings or {})}, {'title': 'A generic job'})
     try:
         value = yield from run_step(context, ctl, 'first', {'input': 1})
         gate = yield from review_gate(context, ctl, value, [{'reason': 'always'}] if reasons is None else reasons)
@@ -72,9 +72,9 @@ def tiny_workflow(context, rules=None, reasons=None):
         return ended.status
 
 
-def drive(context, signals=(), rules=None, reasons=None):
+def drive(context, signals=(), rules=None, reasons=None, settings=None):
     signals = deque(signals)
-    flow = tiny_workflow(context, rules, reasons)
+    flow = tiny_workflow(context, rules, reasons, settings)
     send, error = None, None
     while True:
         try:
@@ -252,3 +252,22 @@ def test_invalid_json_requires_correction_before_approval():
     context = Context({'first': ['not JSON']})
     assert drive(context, [decision(), decision('two', corrected_output={'total': 1})]) == 'completed'
     assert business(context)[-1].payload['value'] == {'total': 1}
+
+
+def test_notifications_and_decimal_reminder_never_include_observed_values():
+    context = Context()
+    reasons = [{'reason': 'rule', 'field': 'marker', 'op': '==', 'value': 'ZEBRA-PRIVATE'}]
+    assert drive(context, [{'event': 'timer'}, decision()],
+                 {'timeout_hours': 1, 'remind_every_hours': .01}, reasons, {'notify_enabled': True}) == 'completed'
+    messages = [task.payload for task in context.calls if task.name == 'notifyReview']
+    assert [item['event'] for item in messages] == ['opened', 'reminder', 'closed']
+    assert 'ZEBRA-PRIVATE' not in json.dumps(messages)
+    assert len({item['notification_id'] for item in messages}) == 3
+    assert (context.timers[0].due - datetime(2026, 1, 1, tzinfo=timezone.utc)).total_seconds() == 36
+
+
+def test_notification_failure_is_recorded_without_blocking_or_leaking_error():
+    context = Context({'notifyReview': [RuntimeError('secret webhook URL')]})
+    assert drive(context, [decision()], settings={'notify_enabled': True}) == 'completed'
+    assert any(item['event'] == 'notification_failed' for item in context.records[-1]['history'])
+    assert 'secret webhook URL' not in json.dumps(context.records)

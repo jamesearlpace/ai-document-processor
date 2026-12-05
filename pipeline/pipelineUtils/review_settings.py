@@ -21,6 +21,7 @@ def read_review_settings(name, container='bronze'):
                 'evaluation': evaluation, 'release_container': config.get_value('RELEASE_CONTAINER', 'gold')}
     if not settings['enabled']:
         return settings
+    settings['notify_enabled'] = bool(config.get_value('REVIEW_NOTIFY_URL', ''))
     try:
         raw = get_blob_content('prompts', config.get_value('REVIEW_CONFIG_FILE', 'review.yaml'))
         value = yaml.safe_load(raw)

@@ -84,6 +84,10 @@ param humanReviewEnabled bool = false
 param reviewContainerName string = 'reviews'
 param reviewConfigFile string = 'review.yaml'
 param releaseContainer string = 'gold'
+param reviewAuthClientId string = ''
+param reviewAuthSecretUri string = ''
+param reviewNotifySecretUri string = ''
+param reviewPageEnabled bool = false
 
 // PricipalId that will have access to KeyVault secrets, this is automatically set by the 'azd' tool to the principal runing azd
 @description('Id of the user or app to assign application roles')
@@ -326,7 +330,7 @@ var appSettings = [
   }
   {
     name: 'REVIEW_AUTH_MODE'
-    value: 'key'
+    value: empty(reviewAuthClientId) ? 'key' : 'entra'
   }
   {
     name: 'AOAI_MULTI_MODAL'
@@ -1045,7 +1049,10 @@ var commonAppSettings = {
   COSMOS_DB_REVIEWS_CONTAINER: reviewContainerName
   REVIEW_CONFIG_FILE: reviewConfigFile
   RELEASE_CONTAINER: releaseContainer
-  REVIEW_AUTH_MODE: 'key'
+  REVIEW_AUTH_MODE: empty(reviewAuthClientId) ? 'key' : 'entra'
+  REVIEW_PAGE_ENABLED: string(reviewPageEnabled)
+  WEBSITE_AUTH_AAD_ALLOWED_TENANTS: subscription().tenantId
+  WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL: 'true'
   AOAI_MULTI_MODAL: string(multiModal)
   AI_VISION_ENABLED: string(ai_vision_enabled)
   LOG_CONTENT: string(logContent)
@@ -1094,7 +1101,9 @@ var planSpecificAppSettings = functionAppHostPlan == 'FlexConsumption'
   ? flexConsumptionAppSettings
   : dedicatedAppSettings
 
-var functionAppSettings = union(commonAppSettings, planSpecificAppSettings)
+var functionAppSettings = union(commonAppSettings, planSpecificAppSettings,
+  empty(reviewAuthSecretUri) ? {} : { REVIEW_AUTH_CLIENT_SECRET: '@Microsoft.KeyVault(SecretUri=${reviewAuthSecretUri})' },
+  empty(reviewNotifySecretUri) ? {} : { REVIEW_NOTIFY_URL: '@Microsoft.KeyVault(SecretUri=${reviewNotifySecretUri})' })
 
   
 
@@ -1145,6 +1154,15 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
       name: 'appsettings'
       properties: functionAppSettings
     }]
+  }
+}
+
+module reviewAuthentication './modules/security/review-auth.bicep' = if (!empty(reviewAuthClientId)) {
+  name: 'review-authentication'
+  params: {
+    functionAppName: processingFunctionApp.outputs.name
+    clientId: reviewAuthClientId
+    clientSecretSettingName: empty(reviewAuthSecretUri) ? '' : 'REVIEW_AUTH_CLIENT_SECRET'
   }
 }
 
