@@ -2,7 +2,8 @@
 
 The app uses Python 3.11. Runtime dependencies are pinned in
 `pipeline/requirements.txt`; test and lint tools live in
-`pipeline/requirements-dev.txt`. Transitive dependencies are resolved by pip.
+`pipeline/requirements-dev.txt`. Existing runtime pins and their order are retained;
+transitive pins change only when the upgraded runtime requires a newer version.
 
 | Package | Target |
 | --- | --- |
@@ -28,7 +29,7 @@ Microsoft Entra token provider. The [official Python SDK reference](https://deve
 documents those options. The API version is configured independently from the
 model deployment version. Upgrading the SDK does not change the model.
 
-CI installs these exact direct dependencies on Python 3.11 before running tests.
+CI installs these exact dependencies on Python 3.11 before running tests.
 The function-key-protected `GET /api/health` route returns the live `BUILD_COMMIT`,
 Python version and installed dependency versions. It returns 503 if a required
 package or build stamp is missing. It does not return application settings.
