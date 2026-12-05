@@ -6,7 +6,6 @@ from pipelineUtils.azure_openai import run_prompt
 import base64
 import json
 import fitz # PyMuPDF
-from PyPDF2 import PdfReader, PdfWriter  # 👈 for PDF trimming
 import logging
 
 from pipelineUtils.prompts import load_prompts
