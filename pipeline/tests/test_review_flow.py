@@ -237,6 +237,19 @@ def test_failed_step_then_cancel():
     assert [t.name for t in business(context)] == ['first']
 
 
+def test_operator_retry_trace_has_activity_and_case_without_failure_content(monkeypatch, caplog):
+    import logging
+    from activities import updateReview
+    context = Context({'publish': [RuntimeError('ZEBRA-sensitive-error'), {'published': True}]})
+    assert drive(context, [decision(), {'event': 'ReviewRetry', 'body': {'actor': 'operator'}}]) == 'completed'
+    retry_record = next(record for record in context.records if record['history'][-1]['event'] == 'retry')
+    monkeypatch.setattr(updateReview, 'write_record', lambda record: {'id': record['id']})
+    with caplog.at_level(logging.INFO):
+        updateReview.run.build().get_user_function()(retry_record)
+    assert 'Retry attempt requested for activity publish in case tiny-workflow' in caplog.text
+    assert 'ZEBRA-sensitive-error' not in caplog.text
+
+
 def test_failed_step_operator_deadline_expires():
     context = Context({'first': [RuntimeError('service unavailable')]})
     assert drive(context, [{'event': 'timer'}], {'operator_wait_hours': .001}) == 'expired'
