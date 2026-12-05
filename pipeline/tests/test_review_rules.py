@@ -55,3 +55,12 @@ def test_modes_and_unmatched_rules():
     assert evaluate({'total': 1}, {'mode': 'always'})['needs_review']
     assert not evaluate({'total': 1}, {'mode': 'never'})['needs_review']
     assert not evaluate({'total': 1}, {'when_any': [{'field': 'total', 'op': '>', 'value': 1000}]})['needs_review']
+def test_audit_sample_extremes_and_replay_stability():
+    from pipelineUtils.review_rules import evaluate, sampled
+    output = {'total': 5}
+    assert evaluate(output, {'mode': 'rules', 'when_any': [], 'sample_percent': 100}, 'case')['reasons'] == [{'reason': 'audit_sample'}]
+    assert evaluate(output, {'mode': 'rules', 'when_any': [], 'sample_percent': 0}, 'case')['reasons'] == []
+    choices = [sampled(str(i), 10) for i in range(100)]
+    assert any(choices) and not all(choices)
+    assert choices == [sampled(str(i), 10) for i in range(100)]
+    assert evaluate(output, {'sample_percent': 'invalid'})['reasons'] == [{'reason': 'invalid_audit_sample'}]

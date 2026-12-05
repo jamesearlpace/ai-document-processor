@@ -50,6 +50,9 @@ def save(context, ctl, status, event, command=None, **fields):
     record = ctl['record']
     command = command or {}
     record.update(fields, status=status, updated=context.current_utc_datetime.isoformat())
+    retention = ctl['settings'].get('record_retention_seconds', 0)
+    if status in TERMINAL and retention > 0:
+        record.update(ttl=retention, expires=(context.current_utc_datetime + timedelta(seconds=retention)).isoformat())
     record['revision'] += 1
     entry = {'event': event, 'utc': record['updated']}
     for key in ('actor', 'command_id', 'comment'):
