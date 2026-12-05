@@ -199,3 +199,74 @@ This connection needs a person to create and authorize the Power Automate flow.
 Validate the flow's connection identity and role assignments with two different
 reviewers before using two-person approval. The repository's unit tests do not
 prove a human Teams or browser experience.
+
+## Duplicate delivery and replacement files
+
+With review enabled, the trigger hashes container, path and current source ETag
+into the instance ID. A short blob lease serializes starts for that path. The
+index lives under `silver/_review-control/` and contains only the latest case ID
+and ETag; it is trigger bookkeeping, not the case's business status. A lost start
+acknowledgement is reconciled against the same Durable ID before another start.
+Review-off and `_eval/` inputs retain the original start behavior.
+
+A replacement file sends `ReviewCancel` with reason `superseded` to an older open
+case before starting its replacement. `on_new_version: keep_both` disables that
+cancellation. Subsequent versions use a case-ID suffix in their silver and gold
+filenames so they cannot overwrite an earlier case's recorded result. Read the
+paths from the case/release response rather than constructing versioned paths.
+The initial version keeps the existing full-filename convention.
+
+Document Intelligence and multimodal reads require the captured ETag. A changed
+source therefore fails toward operator attention instead of silently reading
+another version. The document route returns 409 when the source was replaced.
+This is not a source archive: enable an appropriate source retention/versioning
+policy if reviewers must retrieve overwritten originals. The inherited speech
+service reads a source URL; its remote version semantics have not been verified.
+
+The index is an additional data object in existing storage, needed because a
+status read followed by a Durable start is not an atomic operation. Do not delete
+these index blobs while source events can be redelivered. Deleting them removes
+the persisted duplicate-delivery and latest-version reference.
+
+## Retention, sampling and safe upgrades
+
+`HISTORY_RETENTION_DAYS=0` disables the daily 03:00 UTC cleanup. Set a whole number
+of at least 1; 30 days is a starting point. Cleanup requests terminal statuses only
+and checks the last-updated time before purging each instance. Waiting, pending,
+running and recently finished instances are preserved. It is bounded to 20 batches
+per day. The Python SDK exposes one status-query page at a time: if the first
+page contains only recently finished long-running cases, older eligible cases
+can be deferred until that page becomes eligible. The cleanup log reports this
+condition; review backlog and retention needs instead of assuming a complete sweep.
+
+`REVIEW_RECORD_RETENTION_DAYS=0` keeps review records indefinitely. A positive
+value is captured at case start and gives terminal records a Cosmos `ttl` and
+an `expires` timestamp. Active records do not expire. The app setting accepts
+fractional days for controlled tests; Bicep takes whole days. Records contain
+observed values and corrections and need the same privacy controls as documents.
+
+Set `sample_percent` between 0 and 100 to review a share of otherwise clean results.
+The case-ID hash makes the sample deterministic across activity retries. 100 sends
+every clean case to review; 0 leaves rule release unchanged. This sample helps find
+errors outside the rules, but does not make correction rate an overall error rate.
+
+The default host cap is 8 activities and 10 orchestrators per worker. Flex scale is
+separately controlled by `FUNCTION_MAXIMUM_INSTANCE_COUNT` (default 100). These are
+not global activity limits and have not been performance-tuned by the unit suite.
+Set both against model and extraction quotas before load testing.
+
+Before changing the order of orchestration calls or `review_flow.py`, pause
+ingestion, let processing settle, and drain every open review:
+
+```powershell
+python scripts/checkOpenReviews.py --url $env:REVIEW_URL --tenant $env:AZURE_TENANT_ID --subscription $env:AZURE_SUBSCRIPTION_ID --timeout-seconds 300
+```
+
+Use exactly one of `FUNCTION_KEY` or `REVIEW_ACCESS_TOKEN` in the environment.
+The `.ps1` and `.sh` entry points have the same arguments. This command follows
+every API continuation page and counts Cosmos-backed open records; it does not
+enumerate processing instances that have not yet written a review record. Check
+Durable status as well before an unsafe deployment. Activity-only changes and
+rules for new cases do not reorder an existing orchestration's saved history.
+
+See [reviewMonitoring.md](reviewMonitoring.md) for event and correction queries.
