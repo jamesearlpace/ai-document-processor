@@ -1,6 +1,7 @@
 """Reusable Durable generators. These helpers do not import a document pipeline."""
 from copy import deepcopy
 from datetime import timedelta
+import json
 from azure.durable_functions import RetryOptions
 from pipelineUtils.field_diff import corrections
 
@@ -11,6 +12,17 @@ class CaseEnded(Exception):
     def __init__(self, status, reason=None, actor=None, command_id=None):
         self.status, self.reason, self.actor, self.command_id = status, reason, actor, command_id
         super().__init__(status)
+
+
+def command_payload(value):
+    # The Python Durable client sends event_data as a JSON string through RPC.
+    # Direct REST callers can deliver an object. Normalize this boundary once.
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
 
 
 def begin_review(context, settings=None, subject=None):
@@ -28,9 +40,7 @@ def begin_review(context, settings=None, subject=None):
 
 def cancelled(ctl):
     if ctl['enabled'] and ctl['cancel'].is_completed:
-        command = ctl['cancel'].result or {}
-        if not isinstance(command, dict):
-            command = {}
+        command = command_payload(ctl['cancel'].result)
         raise CaseEnded('cancelled', command.get('reason', 'operator_cancelled'),
                         command.get('actor'), command.get('command_id'))
 
@@ -74,7 +84,7 @@ def wait_for_operator(context, ctl, name, error):
         if context.current_utc_datetime >= due:
             break
         if action.is_completed:
-            command = action.result if isinstance(action.result, dict) else {}
+            command = command_payload(action.result)
             if command.get('command_id') and any(x.get('command_id') == command['command_id'] for x in ctl['record']['history']):
                 action = context.wait_for_external_event('ReviewRetry')
                 continue
@@ -127,7 +137,7 @@ def review_gate(context, ctl, output, reasons):
             break
         if not decision.is_completed:
             continue
-        command = decision.result if isinstance(decision.result, dict) else {}
+        command = command_payload(decision.result)
         choice = command.get('decision')
         actor = str(command.get('actor') or 'key-caller')
         command['actor'] = actor
