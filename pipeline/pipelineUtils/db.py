@@ -3,7 +3,6 @@ import os
 import logging
 import json
 from azure.cosmos import CosmosClient, PartitionKey, exceptions
-from azure.identity import DefaultAzureCredential
 from datetime import datetime
 import uuid
 # Set up logging

@@ -3,7 +3,6 @@ import logging
 from dataclasses import dataclass
 import json
 
-from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient
 
 from configuration import Configuration
