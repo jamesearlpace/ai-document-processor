@@ -23,7 +23,8 @@ def convert_to_base64_images(blob_input: dict):
     blob_name = blob_name.removeprefix(container + '/')
     blob_content = get_blob_content(
         container_name=container,
-        blob_path=blob_name
+        blob_path=blob_name,
+        etag=blob_input.get('source_etag')
     )
 
     if blob_name.lower().endswith('.pdf'):
