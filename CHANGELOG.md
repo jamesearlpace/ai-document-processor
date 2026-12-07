@@ -2,6 +2,18 @@
 
 ## Unreleased pipeline fixes
 
+An optional Durable Task Scheduler backend provisions a task hub, managed identity
+access, host overrides and isolated-network private endpoints. Azure Storage stays
+the default. Existing instances must be drained before changing backends. Cloud
+smoke checks and dashboard verification remain required before adopting the option.
+
+The isolated App Configuration store and AI Foundry account disable public access.
+The AI Foundry account does so independently
+of its separately deployed private endpoint. A thin local wrapper retains the same
+pinned account module, account/project naming and model defaults. Model deployment
+capacity is configurable with its existing default of 100. Test VM Reader role
+assignment names now include the principal ID so identity recreation is supported.
+
 App Configuration connection strings are no longer logged by the configuration
 fallback. The original leak required that fallback path; standard deployments
 that successfully use the endpoint and managed identity did not log the string.

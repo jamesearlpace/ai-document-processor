@@ -39,6 +39,10 @@ param aoaiLocation string = ''
 // This handles the case where azd passes an empty string when AOAI_LOCATION is not set.
 var _aoaiLocation = !empty(aoaiLocation) ? aoaiLocation : location
 
+@description('Capacity of the existing gpt-5-mini GlobalStandard deployment. Match available regional quota.')
+@minValue(1)
+param openaiDeploymentCapacity int = 100
+
 @description('Network isolation? If yes it will create the private endpoints.')
 @allowed([false, true])
 param networkIsolation bool
@@ -95,6 +99,19 @@ param reviewRecordRetentionDays int = 0
 @minValue(1)
 @maxValue(1000)
 param maximumInstanceCount int = 100
+
+@description('Durable state backend. Drain all instances before changing an existing deployment.')
+@allowed(['azureStorage', 'durableTaskScheduler'])
+param durableBackend string = 'azureStorage'
+@allowed(['Consumption', 'Dedicated'])
+param durableSchedulerSku string = 'Consumption'
+@minValue(1)
+@maxValue(3)
+param durableSchedulerCapacity int = 1
+@description('Private endpoint subnet ID when using a reused virtual network.')
+param durableSchedulerSubnetId string = ''
+@description('Private DNS zones returned by the scheduler privateLinkResources API. Default is commercial Azure.')
+param durableSchedulerDnsZones array = ['privatelink.durabletask.io']
 
 // PricipalId that will have access to KeyVault secrets, this is automatically set by the 'azd' tool to the principal runing azd
 @description('Id of the user or app to assign application roles')
@@ -677,15 +694,14 @@ module reviews './modules/db/reviews.bicep' = {
 // Note: baseName max 12 chars, so using substring of suffix
 var aiFoundryBaseName = substring(suffix, 0, 12)
 
-module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
+module aiFoundry './modules/ai/ai-foundry.bicep' = {
   name: 'aiFoundryDeployment'
   params: {
     // Required: baseName is used for naming resources (max 12 chars)
     baseName: aiFoundryBaseName
     
-    // includeAssociatedResources: false means we don't want AVM to create 
-    // Key Vault, Storage, CosmosDB, AI Search - we have our own
-    includeAssociatedResources: false
+    // Key Vault, Storage, CosmosDB and AI Search remain separately managed.
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
     
     // AI Foundry configuration with location and networking
     aiFoundryConfiguration: {
@@ -694,16 +710,9 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
       location: _aoaiLocation
       // Keep API key authentication enabled for local development
       disableLocalAuth: false
-      // networking / privateEndpointSubnetResourceId intentionally omitted here.
-      // The AVM module creates the Private Endpoint in the SAME deployment as the account,
-      // which causes a race condition: ARM reports the account "Done" while its internal
-      // provisioningState is still "Accepted", making the PE creation fail with
-      // AccountProvisioningStateInvalid. The PE is instead created in a dedicated
-      // module (aiFoundryPe) below, with an explicit dependsOn to run sequentially.
+      // The private endpoint is created by aiFoundryPe after this account and its
+      // model deployments finish, avoiding AccountProvisioningStateInvalid.
     }
-    
-    // Do NOT pass privateEndpointSubnetResourceId here — see comment above.
-    privateEndpointSubnetResourceId: ''
     
     // Model deployments - using correct AVM schema
     aiModelDeployments: [
@@ -716,7 +725,7 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
         }
         sku: {
           name: 'GlobalStandard'
-          capacity: 100
+          capacity: openaiDeploymentCapacity
         }
       }
     ]
@@ -831,7 +840,7 @@ module appConfig './modules/app_config/appconfig.bicep' = {
     //timestamp: ''
     //subnetId: (_networkIsolation && !_vnetReuse)?vnet.outputs.appIntSubId:''
     //uaiId: ''  //uaiAppConfig.id
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
   }
 }
 
@@ -1067,6 +1076,25 @@ module uaiFrontendMsi './modules/security/managed-identity.bicep' = {
   }
 }
 
+module durableScheduler './modules/compute/durable-task-scheduler.bicep' = if (durableBackend == 'durableTaskScheduler') {
+  name: 'durable-task-scheduler'
+  params: {
+    name: 'dts-${suffix}'
+    location: location
+    tags: tags
+    sku: durableSchedulerSku
+    capacity: durableSchedulerCapacity
+    principalId: uaiFrontendMsi.outputs.principalId
+    clientId: uaiFrontendMsi.outputs.clientId
+    networkIsolation: _networkIsolation
+    subnetId: !_networkIsolation ? '' : _vnetReuse ? durableSchedulerSubnetId : vnet.outputs.aiSubId
+    virtualNetworkId: !_networkIsolation ? '' : _vnetReuse
+      ? resourceId(_azureReuseConfig.existingVnetResourceGroupName, 'Microsoft.Network/virtualNetworks', _vnetName)
+      : vnet.outputs.id
+    privateDnsZones: durableSchedulerDnsZones
+  }
+}
+
 
 var commonAppSettings = {
   HUMAN_REVIEW_ENABLED: string(humanReviewEnabled)
@@ -1128,6 +1156,7 @@ var planSpecificAppSettings = functionAppHostPlan == 'FlexConsumption'
   : dedicatedAppSettings
 
 var functionAppSettings = union(commonAppSettings, planSpecificAppSettings,
+  durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.appSettings : {},
   empty(reviewAuthSecretUri) ? {} : { REVIEW_AUTH_CLIENT_SECRET: '@Microsoft.KeyVault(SecretUri=${reviewAuthSecretUri})' },
   empty(reviewNotifySecretUri) ? {} : { REVIEW_NOTIFY_URL: '@Microsoft.KeyVault(SecretUri=${reviewNotifySecretUri})' })
 
@@ -1503,12 +1532,14 @@ module testVmUAI 'br/public:avm/res/managed-identity/user-assigned-identity:0.4.
 }
 
 // The runner can discover this deployment; data permissions are granted separately.
-resource testVmReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (_deployVM && _networkIsolation) {
-  name: guid(resourceGroup().id, _ztVmName, 'test-vm-reader', roles.general.reader)
-  properties: {
-    principalId: testVmUAI.outputs.principalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.general.reader)
+module testVmReader './modules/security/resource-group-role-assignment.bicep' = if (_deployVM && _networkIsolation) {
+  name: 'test-vm-reader'
+  params: {
+    roleAssignments: [{
+      principalId: testVmUAI.outputs.principalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.general.reader)
+    }]
   }
 }
 
@@ -1630,6 +1661,10 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
 
 output RESOURCE_GROUP string = resourceGroup().name
 output FUNCTION_APP_NAME string = processingFunctionApp.outputs.name
+output DURABLE_BACKEND string = durableBackend
+output DURABLE_TASK_SCHEDULER_ID string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.id : ''
+output DURABLE_TASK_SCHEDULER_ENDPOINT string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.endpoint : ''
+output DURABLE_TASK_HUB_NAME string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.taskHubName : ''
 output AZURE_STORAGE_ACCOUNT string = storage.outputs.name
 // output FUNCTION_URL string = processingFunctionApp.outputs.uri
 output OPENAI_API_VERSION string = openaiApiVersion
