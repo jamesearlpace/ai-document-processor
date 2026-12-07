@@ -10,6 +10,15 @@ Regression checks use a fake value with the endpoint setting absent.
 Document and prompt content logging is now opt-in through `LOG_CONTENT`, which
 defaults to `false`. Durable input and output tracing is disabled by default.
 
+Deployments can select the correct role-assignment principal type for a service
+principal or managed identity. User deployments retain their existing default.
+
+The load tool can continue its existing 3,000-document journal after interruption.
+It verifies original input bytes and ETags, retains complete API receipts, and
+does not resend an ambiguous approval. HTTP 503 responses and unknown outcomes
+are separate counts. Record-write failure counts require complete Durable history
+reconciliation; review-API coverage alone cannot establish them.
+
 ## 0.1.0-review-preview
 
 This preview adds an optional human review gate to the document processor. Review
