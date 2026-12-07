@@ -167,6 +167,13 @@ azd up
 
 All parameters can be set via `azd env set <VAR> <VALUE>` before running `azd up` or `azd provision` to avoid interactive prompts.
 
+For a service-principal or managed-identity deployment, set
+`AZURE_PRINCIPAL_TYPE=ServicePrincipal`; the default is `User`. Supply the
+principal's object ID as `AZURE_PRINCIPAL_ID`, not its application/client ID.
+Direct Bicep callers can set `principalType` and, when assigning a different
+`userPrincipalId`, its matching `userPrincipalType`. This changes the identity
+type on existing role assignments without changing their names, scopes or roles.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `AZURE_LOCATION` | *(prompted)* | Azure region for all resources (e.g., `eastus2`) |
