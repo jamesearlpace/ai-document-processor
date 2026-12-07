@@ -314,8 +314,28 @@ python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --
 The journal reserves the run before its first upload and each approval before its
 POST. A timeout produces an incomplete report, never a smaller passing load. A
 delayed acknowledgement is reconciled by reading state, not resending an approval.
-An existing journal prevents another load invocation. After interruption, inspect
-its upload names and case IDs with the review API and storage before deciding any
-next action. The tool leaves synthetic artifacts for inspection and does not purge
-unrelated data. At low quota, one hour may not suffice; report that limit rather
-than lowering the document count. No load result is claimed for this preview.
+An existing journal prevents another load reservation. After interruption, retain
+the journal, input directory and receipt directory together. Continue that same
+run with the same target arguments and `--resume`; each segment is bounded to at
+most 3,600 seconds. If your environment has a separate reservation guard, use its
+authorized continuation procedure for the existing reservation.
+
+```sh
+python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --timeout-seconds 3600 --journal eval-reports/load.json --resume
+```
+
+Continuation checks the original bytes and ETags, and never overwrites an input.
+An uncertain upload is read back before conditional creation of the same bytes.
+An approval already recorded as submitting is never sent again, even if the case
+still appears waiting; a lost reply remains unknown until state is reconciled.
+HTTP 503 responses and unknown HTTP outcomes are counted separately. Timings
+include time between segments. The tool leaves synthetic artifacts for inspection
+and does not purge unrelated data or reduce the 3,000-document count.
+
+API coverage cannot detect a failed review-record write before the first record
+exists. The journal therefore leaves record-write failure counts unknown until
+the reserved source ETags and derived instance IDs are reconciled with complete
+Durable histories. Retain those histories and relevant telemetry for the exact
+run prefix, reporting failed `updateReview` attempts, distinct affected cases,
+other failed activities and unreadable/missing state separately. No load result
+is claimed for this preview.
