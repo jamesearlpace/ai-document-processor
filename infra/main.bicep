@@ -1540,6 +1540,15 @@ module testVmReader './modules/security/resource-group-role-assignment.bicep' = 
   }
 }
 
+module testVmDeploymentAccess './modules/security/private-vm-access.bicep' = if (_deployVM && _networkIsolation) {
+  name: 'test-vm-deployment-access'
+  params: {
+    principalId: testVmUAI.outputs.principalId
+    functionAppName: processingFunctionApp.outputs.name
+    storageAccountName: storage.outputs.name
+  }
+}
+
 // Test VM
 module testVm 'br/public:avm/res/compute/virtual-machine:0.15.0' = if (_deployVM && _networkIsolation) {
   name: 'testVmDeployment'
@@ -1627,6 +1636,7 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
     testVm
     testVmBastionHost
     testVmReader
+    testVmDeploymentAccess
     appConfig
     appConfigPe
   ]
@@ -1676,6 +1686,7 @@ output COSMOS_DB_ACCOUNT_NAME string = cosmos.outputs.accountName
 output COSMOS_DB_URI string = 'https://${cosmosAccountName}.documents.azure.com:443/'
 output COSMOS_DB_DATABASE_NAME string = cosmos.outputs.databaseName
 output FUNCTION_STORAGE_ACCOUNT string = procFuncStorage.outputs.name
+output TEST_VM_MANAGED_IDENTITY_CLIENT_ID string = (_deployVM && _networkIsolation) ? testVmUAI.outputs.clientId : ''
 
 // Event Grid outputs for postDeploy script
 output BRONZE_SYSTEM_TOPIC_NAME string = bronzeSystemTopicName

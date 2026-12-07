@@ -38,9 +38,13 @@ For a live evaluation, sign in to the intended tenant with Azure CLI and set
 `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_STORAGE_ACCOUNT`,
 `AZURE_RESOURCE_GROUP` and `PROCESSING_FUNCTION_APP_NAME`. The CLI user needs
 Storage Blob Data Contributor on the test account and access to read app settings.
-Local scripts use only `AzureCliCredential`, with an explicit tenant and subscription.
-Set `BUILD_COMMIT` and `OPENAI_MODEL` on the function app at deployment; the eval
-reads these from Azure rather than inferring the running commit from the checkout.
+It also needs App Configuration Data Reader when the model name is stored there.
+Local scripts use only `AzureCliCredential`, check the explicit tenant/subscription,
+and bind token requests to that subscription. This also supports managed-identity
+CLI sessions, whose token command does not accept an explicit tenant argument.
+Set `BUILD_COMMIT` on the function app at deployment; the eval reads it from Azure.
+The model name comes from `OPENAI_MODEL` on the app, or its live App Configuration
+key when no app override is set. Evaluation never infers either value from the checkout.
 
 ```sh
 python scripts/evalGolden.py --report eval-reports/current.json
