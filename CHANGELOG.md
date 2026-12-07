@@ -2,6 +2,11 @@
 
 ## Unreleased pipeline fixes
 
+Private Dedicated deployments can select the existing polling blob trigger source.
+Public/Flex deployments retain Event Grid. Unsupported private Flex combinations
+fail explicitly; polling hooks still run evaluation and refuse competing listeners.
+Alternate app/plan names preserve existing resources and use separate host/hub IDs.
+
 The isolated App Configuration store and AI Foundry account disable public access.
 The AI Foundry account does so independently
 of its separately deployed private endpoint. A thin local wrapper retains the same

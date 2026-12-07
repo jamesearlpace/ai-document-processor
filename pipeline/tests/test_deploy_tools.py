@@ -5,12 +5,15 @@ from deployHooks import Commands, deploy, provision
 from exportReviewedCases import export
 from reviewTestSupport import coverage
 from reviewLoadTest import validate_rules
+from pipelineUtils.blob_trigger import blob_trigger_source
 
 
 class HookCommands:
-    def __init__(self, existing=True, succeeded=True):
+    def __init__(self, existing=True, succeeded=True, source='EventGrid', plan='Dedicated', isolated=False):
         self.calls = []
         self.existing, self.succeeded = existing, succeeded
+        self.ingestion = {'BLOB_TRIGGER_SOURCE': source, 'FUNCTION_APP_HOST_PLAN': plan,
+                          'AZURE_NETWORK_ISOLATION': str(isolated).lower()}
 
     def run(self, words, secret=False):
         self.calls.append((words, secret))
@@ -20,6 +23,8 @@ class HookCommands:
             return ''
         assert '--subscription' in words
         if words[1:4] == ['functionapp', 'config', 'appsettings']:
+            if words[4] == 'list' and 'BLOB_TRIGGER_SOURCE' in words[words.index('--query') + 1]:
+                return json.dumps([{'name': key, 'value': value} for key, value in self.ingestion.items()])
             return json.dumps('a' * 40) if words[4] == 'list' else '{}'
         if words[1:5] == ['eventgrid', 'system-topic', 'event-subscription', 'list']:
             return json.dumps([{'name': 'bronze-blob-trigger', 'provisioningState':
@@ -54,6 +59,39 @@ def test_failed_existing_subscription_stops_without_recreating_or_evaluating():
     with pytest.raises(RuntimeError, match='reconcile'):
         deploy(command, VALUES, lambda _: pytest.fail('must not evaluate'))
     assert not any('create' in words for words, _ in command.calls)
+
+
+@pytest.mark.parametrize('exit_code', [0, 1, 2])
+def test_private_polling_deploy_still_stamps_and_runs_eval_without_a_webhook(exit_code):
+    command = HookCommands(existing=False, source='LogsAndContainerScan', isolated=True)
+    assert deploy(command, VALUES, lambda _: exit_code) == exit_code
+    assert any('BUILD_COMMIT=' + 'a' * 40 in words for words, _ in command.calls)
+    assert not any('keys' in words or 'create' in words for words, _ in command.calls)
+
+
+def test_polling_refuses_a_competing_eventgrid_listener():
+    command = HookCommands(source='LogsAndContainerScan', isolated=True)
+    with pytest.raises(RuntimeError, match='sole bronze listener'):
+        deploy(command, VALUES, lambda _: pytest.fail('must reconcile old listener first'))
+    assert not any('delete' in words for words, _ in command.calls)
+
+
+@pytest.mark.parametrize('settings', [
+    {'BLOB_TRIGGER_SOURCE': 'typo'},
+    {'BLOB_TRIGGER_SOURCE': 'LogsAndContainerScan', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'},
+    {'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'},
+    {'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'Dedicated'},
+])
+def test_unsupported_ingestion_fails_clearly(settings):
+    with pytest.raises(ValueError):
+        blob_trigger_source(settings)
+
+
+def test_private_flex_deploy_refuses_before_stamping_or_webhook_creation():
+    command = HookCommands(plan='FlexConsumption', isolated=True)
+    with pytest.raises(ValueError, match='Private automatic blob ingestion requires'):
+        deploy(command, VALUES, lambda _: pytest.fail('unsupported configuration'))
+    assert not any('set' in words or 'create' in words for words, _ in command.calls)
 
 
 def test_provision_preserves_existing_prompts():
