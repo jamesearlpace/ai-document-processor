@@ -101,11 +101,13 @@ Starting the function app locally helps you quickly troubleshoot issues and add 
   - Start the venv and the function app locally `./scripts/startLocal.ps1`
 
 ## Network Isolated Deployment (ZTA)
-To deploy this accelerator in a network isolated environment with private endpoints follow the following steps:
+Before provisioning, follow the [private deployment setup](docs/privateNetworking.md)
+to select Dedicated hosting with polling and, if creating the jump VM, pin
+`VM_SOURCE_REPOSITORY` and `VM_SOURCE_COMMIT` to your published fork and current
+40-character commit. Fully private Flex Event Grid ingestion is not supported.
+Public deployments retain the Event Grid default.
 
-- Run azd provision
-- When prompted to Deploy VM, select True
-- When prompted for Network Isolation, select True
+- Set the private deployment options from that guide before running `azd provision`
 - After the provisioning pipeline is complete, connect to the Test VM in your Azure Portal using the username "adp-user" and the Password you previously entered
 - Open VS Code or Command Terminal
 - Clone the fork of the repo from github
