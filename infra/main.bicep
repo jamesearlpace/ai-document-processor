@@ -131,6 +131,13 @@ param vmImageVersion string = 'latest'
 @allowed([false, true])
 param vmAntiMalware bool = true
 
+@description('GitHub owner/repository for the test VM bootstrap and checkout. Required with vmSourceCommit when deploying the VM.')
+param vmSourceRepository string = 'Azure/ai-document-processor'
+
+@description('Full 40-character Git commit for the test VM bootstrap and checkout. Set before deploying the VM; branches are not accepted by the installer.')
+@maxLength(40)
+param vmSourceCommit string = ''
+
 // flag that indicates if we're reusing a vnet
 var _vnetReuse = _azureReuseConfig.?vnetReuse
 
@@ -898,6 +905,7 @@ module storage './modules/storage/storage-account.bicep' = {
     tags: tags
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
     allowBlobPublicAccess: false // Disable anonymous access
+    evalLifecycle: true
     containers: [
       { name: 'bronze', publicAccess: 'None' }
       { name: 'silver', publicAccess: 'None' }
@@ -1494,6 +1502,16 @@ module testVmUAI 'br/public:avm/res/managed-identity/user-assigned-identity:0.4.
   }
 }
 
+// The runner can discover this deployment; data permissions are granted separately.
+resource testVmReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (_deployVM && _networkIsolation) {
+  name: guid(resourceGroup().id, _ztVmName, 'test-vm-reader', roles.general.reader)
+  properties: {
+    principalId: testVmUAI.outputs.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.general.reader)
+  }
+}
+
 // Test VM
 module testVm 'br/public:avm/res/compute/virtual-machine:0.15.0' = if (_deployVM && _networkIsolation) {
   name: 'testVmDeployment'
@@ -1555,7 +1573,7 @@ module testVm 'br/public:avm/res/compute/virtual-machine:0.15.0' = if (_deployVM
 //   'https://raw.githubusercontent.com/Azure/GPT-RAG/refs/tags/${_manifest.tag}/infra/install.ps1'
 // ]
 var _fileUris = [
-  'https://raw.githubusercontent.com/Azure/ai-document-processor/refs/heads/main/infra/install.ps1'
+  'https://raw.githubusercontent.com/${vmSourceRepository}/${vmSourceCommit}/infra/install.ps1'
 ]
 
 
@@ -1568,10 +1586,10 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
     type: 'CustomScriptExtension' 
     typeHandlerVersion: '1.10'
     autoUpgradeMinorVersion: true
-    forceUpdateTag: 'alwaysRun'
+    forceUpdateTag: vmSourceCommit
     settings: {
       fileUris: _fileUris
-      commandToExecute:  'powershell.exe -ExecutionPolicy Unrestricted -File install.ps1 -AzureTenantId ${subscription().tenantId} -AzureSubscriptionId ${subscription().subscriptionId} -AzureResourceGroupName ${resourceGroup().name} -AzdEnvName ${environmentName}'
+      commandToExecute:  'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File install.ps1 -AzureTenantId ${subscription().tenantId} -AzureSubscriptionId ${subscription().subscriptionId} -AzureResourceGroupName ${resourceGroup().name} -AzdEnvName ${environmentName} -ManagedIdentityClientId ${testVmUAI.outputs.clientId} -ManagedIdentityPrincipalId ${testVmUAI.outputs.principalId} -SourceRepository ${vmSourceRepository} -SourceCommit ${vmSourceCommit}'
     }
     protectedSettings: {
       
@@ -1580,6 +1598,7 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
   dependsOn: [
     testVm
     testVmBastionHost
+    testVmReader
   ]
 }
 
