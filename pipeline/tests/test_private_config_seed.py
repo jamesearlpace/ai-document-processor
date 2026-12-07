@@ -1,6 +1,8 @@
 import base64
+from contextlib import nullcontext
 from copy import deepcopy
 import json
+import time
 from types import SimpleNamespace
 
 from azure.appconfiguration import ConfigurationSetting
@@ -163,3 +165,24 @@ def test_public_deployment_needs_no_sdk_auth_and_private_missing_output_fails():
     assert all(secret for _, secret in calls)
     with pytest.raises(ValueError, match='seed output is missing'):
         seed_from_deployment(command, VALUES, required=True)
+
+
+def test_seed_sdk_token_is_bound_to_checked_subscription_and_identity(monkeypatch):
+    import azure.appconfiguration
+    import azure.identity._credentials.azure_cli as cli
+    import seedAppConfig
+    calls = []
+    def token_command(arguments, timeout):
+        calls.append((arguments, timeout))
+        return json.dumps({'accessToken': credential().get_token('').token, 'expires_on': int(time.time()) + 3600})
+    monkeypatch.setattr(cli, '_run_command', token_command)
+    monkeypatch.setattr(seedAppConfig, 'validate_seed', lambda seed, values, selected:
+                        validate_seed(seed, values, selected, dns()))
+    monkeypatch.setattr(azure.appconfiguration, 'AzureAppConfigurationClient', lambda *args, **kwargs: nullcontext(Store()))
+    command = SimpleNamespace(deadline=time.monotonic() + 60, run=lambda words, **kwargs:
+        json.dumps(SEED if words[1] == 'deployment' else {'tenant': VALUES['AZURE_TENANT_ID'], 'id': VALUES['AZURE_SUBSCRIPTION_ID']}))
+    assert seed_from_deployment(command, VALUES, required=True) == 2
+    arguments, timeout = calls[0]
+    assert '--tenant' not in arguments
+    assert arguments[arguments.index('--subscription') + 1] == VALUES['AZURE_SUBSCRIPTION_ID']
+    assert timeout == 30

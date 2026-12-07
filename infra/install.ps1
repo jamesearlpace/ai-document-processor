@@ -103,18 +103,10 @@ write-host "Installing Chrome";
 write-host "Installing Notepad++";
 Invoke-BoundedNative choco @('install', 'notepadplusplus', '-y', '--ignoredetectedreboot')
 
-write-host "Installing Github Desktop";
-Invoke-BoundedNative choco @('install', 'github-desktop', '-y', '--ignoredetectedreboot')
-
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 
-#install extenstions
-Invoke-BoundedNative 'C:\Program Files\Microsoft VS Code\bin\code.cmd' @('--install-extension', 'ms-azuretools.vscode-bicep', '--force')
-Invoke-BoundedNative 'C:\Program Files\Microsoft VS Code\bin\code.cmd' @('--install-extension', 'ms-azuretools.vscode-azurefunctions', '--force')
-Invoke-BoundedNative 'C:\Program Files\Microsoft VS Code\bin\code.cmd' @('--install-extension', 'ms-python.python', '--force')
-
-write-host "Updating WSL";
-Invoke-BoundedNative wsl.exe @('--update')
+# GitHub Desktop, WSL and editor extensions are optional interactive-user tools.
+# The SYSTEM bootstrap uses Windows Python, PowerShell, Git, Azure CLI and azd.
 
 write-host "Downloading repository";
 mkdir C:\github -ea SilentlyContinue

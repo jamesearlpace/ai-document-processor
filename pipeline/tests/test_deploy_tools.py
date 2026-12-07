@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+import re
 from types import SimpleNamespace
 import pytest
 from deployHooks import Commands, deploy, provision
@@ -42,6 +44,13 @@ class HookCommands:
 VALUES = {'AZURE_SUBSCRIPTION_ID': 'synthetic-subscription', 'PROCESSING_FUNCTION_APP_NAME': 'synthetic-app',
           'AZURE_RESOURCE_GROUP': 'synthetic-group', 'BRONZE_SYSTEM_TOPIC_NAME': 'synthetic-topic',
           'AZURE_STORAGE_ACCOUNT': 'syntheticstorage', 'EVAL_ON_DEPLOY': 'true'}
+
+
+def test_azd_parameter_names_are_declared_in_the_template():
+    root = Path(__file__).resolve().parents[2]
+    declared = set(re.findall(r'^param\s+(\w+)\s', (root / 'infra/main.bicep').read_text(), re.MULTILINE))
+    supplied = set(json.loads((root / 'infra/main.parameters.json').read_text())['parameters'])
+    assert supplied <= declared, 'Undeclared ARM parameters: ' + str(sorted(supplied - declared))
 
 
 @pytest.mark.parametrize('exit_code', [0, 1, 2])

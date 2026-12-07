@@ -99,7 +99,7 @@ def seed_from_deployment(command, values, deployment='appconfig', required=False
         raise ValueError('Active CLI identity differs from the selected environment')
     # Account scope and token claims are checked explicitly, including managed-identity
     # CLI sessions that do not support an additional --tenant token argument.
-    credential = AzureCliCredential(process_timeout=30)
+    credential = AzureCliCredential(subscription=values['AZURE_SUBSCRIPTION_ID'], process_timeout=30)
     try:
         validate_seed(seed, values, credential)
         with AzureAppConfigurationClient(seed['endpoint'], credential, retry_total=0,

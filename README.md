@@ -45,6 +45,10 @@ AI Document Processor Accelerator is designed to help companies leverage LLMs to
   
 ## Deployment Instructions
 
+For private endpoints, use the [private deployment setup](docs/privateNetworking.md)
+before provisioning; creating a new jump VM requires its ARM-first handoff.
+The `azd up` sequence below applies to public deployment.
+
 1. Fork repo to your GH account
 2. Clone your forked repo
 3. To deploy bicep template run:
@@ -107,11 +111,11 @@ to select Dedicated hosting with polling and, if creating the jump VM, pin
 40-character commit. Fully private Flex Event Grid ingestion is not supported.
 Public deployments retain the Event Grid default.
 
-- Set the private deployment options from that guide before running `azd provision`
+- Follow the guide's existing-private-runner flow or its new-VM ARM-first flow; the initial external runner cannot execute private data-plane hooks
 - After the provisioning pipeline is complete, connect to the Test VM in your Azure Portal using the username "adp-user" and the Password you previously entered
 - Open VS Code or Command Terminal
-- Clone the fork of the repo from github
-- Copy the .azure from your local machine, or create a new one using azd init
+- Open the bootstrap's checkout at its pinned published commit
+- Initialize the same azd environment and import the exact deployment outputs as shown in the guide; do not copy credentials or the private ARM parameter file
 - Run azd deploy
     - If this fails, ensure that the variables in .azure/*/.env match your local machine's deployment
 
@@ -119,7 +123,7 @@ Public deployments retain the Event Grid default.
 - Leverage Log Stream to get real-time logging, which will give visibility into each step in the pipeline
 - Leverage Log Analytics Workspace to run queries and see exceptions that occurred in the app
 - For deployment issues, use the Development Tools SSH console to inspect the internal file system and get deployment logs
-- Consider running `azd up --debug 2>&1 | tee debug.log` (bash) or `azd up --debug 2>&1 | Tee-Object -FilePath debug.log` (pwsh) to output detailed deployment logs and save to a local file for inspection
+- For public deployment, consider running `azd up --debug 2>&1 | tee debug.log` (bash) or `azd up --debug 2>&1 | Tee-Object -FilePath debug.log` (pwsh) to save detailed deployment logs. For a new private VM, retain the guide's resolved ARM parameter file and separate deployment steps.
 
 
 ### Common Issues

@@ -2,6 +2,13 @@
 
 ## Unreleased pipeline fixes
 
+The unattended VM bootstrap no longer depends on GitHub Desktop, WSL updates or
+interactive editor extensions. Those optional tools can be installed by the VM user.
+New private VMs use an explicit ARM-first handoff before running the normal hooks
+and deployment. Their deployment and Blob roles are scoped to the app and data
+account. CLI SDK credentials bind to the checked subscription so managed-identity
+sessions work without an unsupported token tenant argument.
+
 Private Dedicated deployments can select the existing polling blob trigger source.
 Public/Flex deployments retain Event Grid. Unsupported private Flex combinations
 fail explicitly; polling hooks still run evaluation and refuse competing listeners.

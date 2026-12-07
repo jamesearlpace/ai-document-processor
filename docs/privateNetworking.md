@@ -14,37 +14,148 @@ provides outbound connectivity; it does not provide Event Grid an inbound path.
 See the [Event Grid private-endpoint limitation](https://learn.microsoft.com/en-us/azure/event-grid/managed-service-identity#private-endpoints)
 and [Flex migration guidance](https://learn.microsoft.com/en-us/azure/azure-functions/migration/migrate-plan-consumption-to-flex).
 
-Start from a clean committed checkout and an initialized azd environment. Install
+Start from a clean committed checkout. Install
 the [deployment tool prerequisites](evaluation.md) in the Python environment used
-by the hooks (`PYTHON`, or `python` on PATH). For a private deployment, set these
-options before provisioning:
+by the hooks (`PYTHON`, or `python` on PATH). Use the same environment name, tenant,
+subscription and resource group throughout. Stop on any failed command.
+
+### Existing private runner, without a new VM
+
+From an initialized azd environment on a runner that already reaches the private
+services, set the options before provisioning:
 
 ```sh
 azd env set AZURE_NETWORK_ISOLATION true --no-prompt
 azd env set FUNCTION_APP_HOST_PLAN Dedicated --no-prompt
 azd env set BLOB_TRIGGER_SOURCE LogsAndContainerScan --no-prompt
-```
-
-If deploying the optional jump VM, replace `YOUR_GITHUB_OWNER` below with the owner
-of your published fork. That repository must contain the current checkout's commit
-and be reachable from the VM. Pin the bootstrap to the full 40-character commit
-returned by `git rev-parse HEAD`; a branch name or an unpublished local commit
-cannot bootstrap the VM. These commands work in PowerShell and Bash:
-
-```sh
-azd env set AZURE_DEPLOY_VM true --no-prompt
-azd env set VM_SOURCE_REPOSITORY "YOUR_GITHUB_OWNER/ai-document-processor" --no-prompt
-azd env set VM_SOURCE_COMMIT "$(git rev-parse HEAD)" --no-prompt
-```
-
-If using an existing VNet-connected runner instead, set `AZURE_DEPLOY_VM=false`;
-the VM source settings are not needed. Then provision and deploy from the selected
-private-network runner using the same azd environment:
-
-```sh
+azd env set AZURE_DEPLOY_VM false --no-prompt
 azd provision --no-prompt
 azd deploy --no-prompt
 ```
+
+### New jump VM: ARM first, then private hooks and deployment
+
+The initial runner cannot use the new VM before it exists. Provision infrastructure
+with Azure CLI from the already authenticated provisioning identity, then run the
+data-plane hooks and application deployment inside the VNet. Do not run the first
+`azd provision` from an external laptop: its postprovision hook needs private access
+and the selected seed identity. A failed hook is not a completed provision.
+
+Prepare a resolved ARM parameter file outside Git and set `ADP_ARM_PARAMETERS` to
+its absolute path. **Do not pass `infra/main.parameters.json` to Azure CLI**: its
+`${...}` values are azd substitutions, not resolved ARM values. The following example
+uses a Key Vault reference for the VM password; the provisioning identity and vault
+must meet Microsoft's [template-secret requirements](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/key-vault-parameter).
+An approved private parameter file with a secure password value is also supported;
+never put the password in command-line arguments or output. Replace the uppercase
+placeholders with your existing resource group, location and identity details.
+
+```json
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": {"value": "PRIVATE_ENVIRONMENT"},
+    "location": {"value": "FUNCTION_AND_VM_REGION"},
+    "deploymentTags": {"value": {}},
+    "principalId": {"value": "PROVISIONER_OBJECT_ID"},
+    "principalType": {"value": "User"},
+    "networkIsolation": {"value": true},
+    "functionAppHostPlan": {"value": "Dedicated"},
+    "blobTriggerSource": {"value": "LogsAndContainerScan"},
+    "deployVM": {"value": true},
+    "humanReviewEnabled": {"value": true},
+    "vmSourceRepository": {"value": ""},
+    "vmSourceCommit": {"value": ""},
+    "vmUserInitialPassword": {
+      "reference": {
+        "keyVault": {"id": "EXISTING_PASSWORD_VAULT_RESOURCE_ID"},
+        "secretName": "VM_PASSWORD_SECRET_NAME"
+      }
+    }
+  }
+}
+```
+
+Set `principalType` to `ServicePrincipal` for an application or managed identity.
+Add any intended `functionAppSKU`, VM image parameters, model region, or alternate
+app/network options to this same file. It is authoritative for subsequent ARM
+reprovisioning: do not substitute `azd provision`, which can reset choices absent
+from the azd parameter mappings. No resource-group Contributor role is granted to
+the VM. It receives Reader on the group, Website Contributor on its Function app,
+Blob Data Contributor on its data account, and Data Owner on its App Configuration
+store. These support the private hooks and `azd deploy`, not infrastructure changes.
+
+In PowerShell 7.4 or later, set `AZURE_ENV_NAME`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`AZURE_RESOURCE_GROUP` and `ADP_ARM_PARAMETERS` for the intended deployment. Replace
+`YOUR_GITHUB_OWNER` with the owner of the published fork containing this checkout.
+The following fills the VM source fields from the current full 40-character commit
+and deploys the resolved parameters without invoking azd hooks:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$env:VM_SOURCE_REPOSITORY = 'YOUR_GITHUB_OWNER/ai-document-processor'
+$env:VM_SOURCE_COMMIT = (git rev-parse HEAD).Trim()
+if ($env:VM_SOURCE_COMMIT -notmatch '^[0-9a-f]{40}$') { throw 'A full published commit is required' }
+$parameters = Get-Content -Raw -LiteralPath $env:ADP_ARM_PARAMETERS | ConvertFrom-Json
+if ($parameters.parameters.environmentName.value -ne $env:AZURE_ENV_NAME) { throw 'Environment name differs' }
+$parameters.parameters.vmSourceRepository.value = $env:VM_SOURCE_REPOSITORY
+$parameters.parameters.vmSourceCommit.value = $env:VM_SOURCE_COMMIT
+$parameters | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $env:ADP_ARM_PARAMETERS -Encoding utf8
+az deployment group create --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --template-file infra/main.bicep --parameters "@$env:ADP_ARM_PARAMETERS" --query properties.provisioningState --output tsv --only-show-errors
+if ($LASTEXITCODE -ne 0) { throw 'ARM provisioning failed; inspect it before continuing' }
+az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --query properties.outputs.TEST_VM_MANAGED_IDENTITY_CLIENT_ID.value --output tsv --only-show-errors
+```
+
+Wait for the ARM deployment, including the VM extension and configuration seed,
+to succeed. Retain the returned VM managed-identity client ID. From the VM, use the
+same published checkout and environment name. The bootstrap uses its own SYSTEM
+profile; an interactive user must authenticate explicitly rather than inheriting
+that profile. Set the same four `AZURE_*` identity/environment values above and
+`TEST_VM_MANAGED_IDENTITY_CLIENT_ID` to the returned client ID. Install the pinned
+development requirements in the Python environment selected by `PYTHON`.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+python -m venv .venv
+$env:PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
+& $env:PYTHON -m pip install -r pipeline/requirements-dev.txt
+if ($LASTEXITCODE -ne 0) { throw 'Deployment dependencies failed to install' }
+az login --identity --client-id $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID --output none
+az account set --subscription $env:AZURE_SUBSCRIPTION_ID
+azd auth login --managed-identity --client-id $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID --tenant-id $env:AZURE_TENANT_ID --no-prompt
+azd init --environment $env:AZURE_ENV_NAME --no-prompt
+$outputs = az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --query properties.outputs --output json --only-show-errors | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or -not $outputs.PROCESSING_FUNCTION_APP_NAME.value) { throw 'Deployment outputs are missing' }
+foreach ($output in $outputs.PSObject.Properties) {
+  azd env set $output.Name ([string]$output.Value.value) --environment $env:AZURE_ENV_NAME --no-prompt
+  if ($LASTEXITCODE -ne 0) { throw 'Could not import deployment output' }
+}
+azd env set AZURE_TENANT_ID $env:AZURE_TENANT_ID --environment $env:AZURE_ENV_NAME --no-prompt
+azd env set AZURE_SUBSCRIPTION_ID $env:AZURE_SUBSCRIPTION_ID --environment $env:AZURE_ENV_NAME --no-prompt
+azd env set AZURE_RESOURCE_GROUP $env:AZURE_RESOURCE_GROUP --environment $env:AZURE_ENV_NAME --no-prompt
+azd env set AZURE_NETWORK_ISOLATION true --environment $env:AZURE_ENV_NAME --no-prompt
+azd env set FUNCTION_APP_HOST_PLAN Dedicated --environment $env:AZURE_ENV_NAME --no-prompt
+azd env set BLOB_TRIGGER_SOURCE LogsAndContainerScan --environment $env:AZURE_ENV_NAME --no-prompt
+azd hooks run postprovision --environment $env:AZURE_ENV_NAME --no-prompt
+if ($LASTEXITCODE -ne 0) { throw 'Private initialization failed; do not deploy' }
+azd deploy --environment $env:AZURE_ENV_NAME --no-prompt
+```
+
+The loop refreshes local values from the exact ARM deployment, including the app
+selected for azd deployment. It does not copy credentials or the private parameter
+file to the VM. The ordinary postprovision hook verifies/seeds configuration and
+uploads initial prompts; predeploy and postdeploy hooks then run normally. Enable
+`EVAL_ON_DEPLOY` as described in [evaluation](evaluation.md) when validating a release.
+Neither an ARM success nor a VM installation alone establishes an exercised app.
+
+The VM bootstrap runs unattended as SYSTEM. It does not install GitHub Desktop,
+update WSL, or install editor extensions into that account's profile. These tools
+are not required for the Windows deployment commands. If needed, install them
+separately after signing in as the interactive VM user; their setup is not a
+bootstrap prerequisite.
 
 Run deployment hooks and data-plane tools from a host with access to the private
 services. The template keeps the Function public endpoint disabled. Startup,
