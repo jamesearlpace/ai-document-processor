@@ -27,7 +27,7 @@ var deploymentStorageContainerName = 'app-package'
 @description('Identities to assign roles to.')
 param identities identityInfo[] = union([], [{
   principalId: principalId
-  principalType: 'User'
+  principalType: principalType
 }])
 
 @description('Location for the Static Web App and Azure Function App. Only the following locations are allowed: centralus, eastus2, westeurope, westus2, southeastasia')
@@ -83,6 +83,10 @@ param outputKeepFolders bool = false
 @description('Id of the user or app to assign application roles')
 param principalId string = ''
 
+@description('Type of the deploying principal. Set ServicePrincipal for an application or managed identity.')
+@allowed(['User', 'ServicePrincipal'])
+param principalType string = 'User'
+
 @description('The name of the Zero Trust VM. If left empty, a random name will be generated.')
 param ztVmName string = ''
 var _ztVmName = !empty(ztVmName) ? ztVmName : 'vm-${take(suffix, 12)}'
@@ -123,6 +127,10 @@ var _vnetAddress = !empty(vnetAddress) ? vnetAddress : '10.0.0.0/23'
 
 @description('User PrincipalId - automatically set to signed-in user by azd')
 param userPrincipalId string = principalId
+
+@description('Type of userPrincipalId when it differs from the deploying principal.')
+@allowed(['User', 'ServicePrincipal'])
+param userPrincipalType string = principalType
 
 // Environment name. This is automatically set by the 'azd' tool.
 // param environmentName string = 'dev'
@@ -505,7 +513,7 @@ module keyVaultAdmin './modules/rbac/role.bicep' = {
   params: {
     principalId: principalId
     roleDefinitionId: roles.security.keyVaultAdministrator
-    principalType: 'User'
+    principalType: principalType
   }
 }
 
@@ -1162,7 +1170,7 @@ module storageDataOwnerResourceGroupRoleAssignment './modules/security/resource-
     roleAssignments: (userPrincipalId != '') ? concat(allstorageDataOwnerIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageDataOwnerIdentityAssignments
   }
 }
@@ -1182,7 +1190,7 @@ module storageQueueResourceGroupRoleAssignment './modules/security/resource-grou
     roleAssignments: (userPrincipalId != '') ? concat(allstorageQueueDataIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageQueueDataIdentityAssignments
   }
 }
@@ -1202,7 +1210,7 @@ module storageTableResourceGroupRoleAssignment './modules/security/resource-grou
     roleAssignments: (userPrincipalId != '') ? concat(allstorageTableDataIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageTableDataIdentityAssignments
   }
 }
@@ -1224,7 +1232,7 @@ module storageAccountResourceGroupRoleAssignment './modules/security/resource-gr
     roleAssignments: (userPrincipalId != '') ? concat(allstorageAccountContributorIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageContributorRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageAccountContributorIdentityAssignments
   }
 }
@@ -1245,7 +1253,7 @@ module storageFileContribResourceGroupRoleAssignment './modules/security/resourc
     roleAssignments: (userPrincipalId != '') ? concat(allstorageFileContribIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageFileContributorRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageFileContribIdentityAssignments
   }
 }
@@ -1271,7 +1279,7 @@ module cogServicesUserResourceGroupRoleAssignment './modules/security/resource-g
     roleAssignments: (userPrincipalId != '') ? concat(allcogServicesUserIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allcogServicesUserIdentityAssignments
   }
 }
@@ -1297,7 +1305,7 @@ module cogServicesOpenAIUserResourceGroupRoleAssignment './modules/security/reso
     roleAssignments: (userPrincipalId != '') ? concat(allcogServicesOpenAIUserIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesOpenAIUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allcogServicesOpenAIUserIdentityAssignments
   }
 }
@@ -1343,7 +1351,7 @@ module resourceGroupRoleAssignment './modules/security/resource-group-role-assig
     roleAssignments: (userPrincipalId != '') ? concat(contributorIdentityAssignments, allConfigDataOwnerIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesOpenAIUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : concat(contributorIdentityAssignments, [], allConfigDataOwnerIdentityAssignments)
   }
 }
