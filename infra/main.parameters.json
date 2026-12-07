@@ -14,6 +14,12 @@
         "principalType": {
             "value": "${AZURE_PRINCIPAL_TYPE=User}"
         },
+        "appConfigProvisioningPrincipalId": {
+            "value": "${APP_CONFIG_PROVISIONING_PRINCIPAL_ID=}"
+        },
+        "appConfigProvisioningPrincipalType": {
+            "value": "${APP_CONFIG_PROVISIONING_PRINCIPAL_TYPE=User}"
+        },
         "resourceGroup": {
             "value": "${AZURE_RESOURCE_GROUP}"
         },
@@ -31,6 +37,12 @@
         },
         "processingFunctionAppNameOverride": {
             "value": "${PROCESSING_FUNCTION_APP_NAME_OVERRIDE=}"
+        },
+        "preserveFlexIntegration": {
+            "value": "${PRESERVE_FLEX_INTEGRATION=false}"
+        },
+        "allowStorageKeyAccess": {
+            "value": "${ALLOW_STORAGE_KEY_ACCESS=false}"
         },
         "ai_vision_enabled": {
             "value": "${AI_VISION_ENABLED}"

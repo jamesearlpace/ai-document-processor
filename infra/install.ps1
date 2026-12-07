@@ -157,6 +157,12 @@ Invoke-BoundedNative npm @('install', '-g', 'typescript')
 write-host "Initializing AZD";
 Invoke-BoundedNative azd @('init', '-e', $AzdEnvName, '--no-prompt')
 
+write-host "Installing the pinned deployment tools";
+Invoke-BoundedNative python @('-m', 'venv', '.venv')
+Invoke-BoundedNative '.\.venv\Scripts\python.exe' @('-m', 'pip', 'install', '-r', 'pipeline/requirements-dev.txt')
+write-host "Seeding private App Configuration from the deployed template";
+Invoke-BoundedNative '.\.venv\Scripts\python.exe' @('scripts/seedAppConfig.py', '--tenant', $azureTenantID, '--subscription', $azureSubscriptionID, '--resource-group', $AzureResourceGroupName, '--timeout-seconds', '600')
+
 write-host "Bootstrap finished; any required VM restart is a separate operator action.";
 
 Stop-Transcript

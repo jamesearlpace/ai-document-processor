@@ -47,7 +47,11 @@ host with the production source set to polling registers just one polling listen
 
 To preserve an existing empty app/plan while creating a separate Dedicated app in
 the same environment, set `HOSTING_PLAN_NAME_OVERRIDE` and
-`PROCESSING_FUNCTION_APP_NAME_OVERRIDE` to new names before provisioning. Defaults
+`PROCESSING_FUNCTION_APP_NAME_OVERRIDE` to new names before provisioning. If the
+original Flex app is still integrated, also set `PRESERVE_FLEX_INTEGRATION=true`:
+this keeps its `appServicesSubnet` delegation and puts the Dedicated app on the
+existing `appIntSubnet` delegated to `Microsoft.Web/serverFarms`. An alternate app
+gets a distinct private endpoint name; the original endpoint is retained. Defaults
 are empty and retain the original names. An alternate app gets deterministic,
 distinct Functions host and Durable hub IDs, avoiding shared-host-storage state
 collisions. The `PROCESSING_FUNCTION_APP_NAME` output selects the exact azd service
@@ -61,3 +65,44 @@ Exercise both rule release and waiting review, then restart and approve the wait
 case using its unchanged instance ID. Direct API tests are useful separately but
 do not establish upload-trigger behavior. Repeat the public Event Grid smoke checks
 on the other hosting plan; no fully private Flex support is claimed here.
+
+## Private App Configuration initialization
+
+Public stores retain their existing ARM key-value deployment. Private stores omit
+those child writes: ARM deployment to a private store requires additional ARM
+private-link infrastructure, not just the App Configuration private endpoint.
+See [Microsoft's deployment overview](https://learn.microsoft.com/en-us/azure/azure-app-configuration/quickstart-deployment-overview).
+The `appconfig` nested deployment instead exposes `privateSeed`, generated from the
+same settings and Key Vault reference arrays. It contains reference URIs, never
+resolved Key Vault secret values. Do not print or export the output into logs.
+
+The postprovision hook seeds the store from a VNet-connected runner and verifies
+every value and content type. The optional VM bootstrap runs the same command
+after installing the pinned tool dependencies. With no VM, the provisioning
+principal defaults to `AZURE_PRINCIPAL_ID`/`AZURE_PRINCIPAL_TYPE`. With a VM, it
+defaults to that VM's managed identity. To use another VNet runner, select
+`APP_CONFIG_PROVISIONING_PRINCIPAL_ID` and `APP_CONFIG_PROVISIONING_PRINCIPAL_TYPE`
+before provisioning and run the hook as that identity. If a VM is also installed,
+its bootstrap will stop at seeding when it is not the selected provisioning
+identity; run the seed from the selected runner instead.
+
+For an existing VM bootstrapped from an earlier source commit, check out the new
+published commit, install `pipeline/requirements-dev.txt`, and run:
+
+```sh
+python scripts/seedAppConfig.py --tenant <tenant-id> --subscription <subscription-id> --resource-group <resource-group> --timeout-seconds 600
+```
+
+The tool requires the selected CLI tenant, subscription and provisioning principal,
+and private DNS resolution. It retries role-propagation 403 responses for at most
+ten minutes; wrong identity or public DNS stops immediately. Writes are idempotent,
+preserve tags and Key Vault reference content types, and use ETags for existing
+keys. Concurrent edits fail instead of being overwritten; unrelated keys remain.
+The template grants the provisioner App Configuration Data Owner on that store and
+the runtime identity Data Reader on that store. Incremental ARM deployment does not
+remove older role assignments: reconcile any legacy resource-group Data Owner
+grants explicitly when upgrading an existing private environment.
+
+`ALLOW_STORAGE_KEY_ACCESS` remains `false` by default and now reaches both the data
+and Functions host storage accounts. Set it explicitly only when key access is
+required; it does not change network access or enable anonymous blob access.
