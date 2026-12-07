@@ -80,7 +80,8 @@ resource secureKeyValue 'Microsoft.AppConfiguration/configurationStores/keyValue
 }
 ]
 
-var ownerRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '5ae67dd6-50cb-40e7-96ff-dc2bfa4b606b')
+var roles = loadJsonContent('../../roles.json')
+var ownerRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.integration.appConfigurationDataOwner)
 resource seedAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (publicNetworkAccess == 'Disabled' && !empty(provisioningPrincipalId)) {
   name: guid(main.id, provisioningPrincipalId, ownerRole)
   scope: main
@@ -91,7 +92,7 @@ resource seedAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (p
   }
 }
 
-var readerRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7')
+var readerRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.integration.appConfigurationDataReader)
 resource runtimeAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (publicNetworkAccess == 'Disabled' && !empty(runtimePrincipalId)) {
   name: guid(main.id, runtimePrincipalId, readerRole)
   scope: main

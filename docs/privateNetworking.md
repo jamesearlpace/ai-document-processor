@@ -19,6 +19,11 @@ the [deployment tool prerequisites](evaluation.md) in the Python environment use
 by the hooks (`PYTHON`, or `python` on PATH). Use the same environment name, tenant,
 subscription and resource group throughout. Stop on any failed command.
 
+Run eval/load and other data scripts for perimeter-protected storage from an Azure
+or VNet-connected runner with the permitted identity and network path: NSP must
+allow that path, while private-endpoint-only storage requires private DNS/routing.
+Use that same identity and network path for rehearsal and full load.
+
 ### Existing private runner, without a new VM
 
 From an initialized azd environment on a runner that already reaches the private
@@ -235,6 +240,9 @@ The template grants the provisioner App Configuration Data Owner on that store a
 the runtime identity Data Reader on that store. Incremental ARM deployment does not
 remove older role assignments: reconcile any legacy resource-group Data Owner
 grants explicitly when upgrading an existing private environment.
+For stores deployed with the incorrect runtime Key Vault Secrets Officer assignment,
+verify the corrected App Configuration Data Reader grant before removing that exact
+obsolete store-scoped assignment.
 
 `ALLOW_STORAGE_KEY_ACCESS` remains `false` by default and now reaches both the data
 and Functions host storage accounts. Set it explicitly only when key access is

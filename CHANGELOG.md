@@ -2,6 +2,9 @@
 
 ## Unreleased pipeline fixes
 
+Private App Configuration runtime access uses the shared App Configuration Data
+Reader role definition, correcting an unrelated Key Vault role ID.
+
 The unattended VM bootstrap no longer depends on GitHub Desktop, WSL updates or
 interactive editor extensions. Those optional tools can be installed by the VM user.
 New private VMs use an explicit ARM-first handoff before running the normal hooks
