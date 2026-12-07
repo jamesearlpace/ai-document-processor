@@ -7,7 +7,7 @@ param sku string = 'Consumption'
 @minValue(1)
 @maxValue(3)
 param capacity int = 1
-param taskHubName string = 'document-processor'
+param taskHubName string = 'documentprocessor'
 param principalId string
 param clientId string
 param networkIsolation bool = false

@@ -2,6 +2,12 @@
 
 ## Unreleased pipeline fixes
 
+An explicit tune command evaluates the current prompt on deterministic tune and
+holdout splits, tries at most three system-prompt revisions, and writes a local
+proposal only when holdout gain and field-regression guards pass. It refuses small
+sets, declines good or overfit candidates, reports estimated calls, and preserves
+the live prompt, schema, rules and model. Live accuracy checks remain required.
+
 An optional Durable Task Scheduler backend provisions a task hub, managed identity
 access, host overrides and isolated-network private endpoints. Azure Storage stays
 the default. Existing instances must be drained before changing backends. Cloud
@@ -56,7 +62,7 @@ verified end to end. A revoked test sign-in prevented further cloud validation.
 The load run, second hosting plan and isolated-network exercises remain unrun.
 Do not treat this preview tag as a production readiness claim.
 
-Durable Task Scheduler and automated prompt tuning are excluded until their
-required live checks can be completed. The default Durable backend remains Azure
-Storage. Existing cases must be drained before changing replay-sensitive workflow
-code or a state backend.
+This preview tag excluded Durable Task Scheduler and prompt tuning. Their later
+optional implementations are described under Unreleased above. The default Durable
+backend remains Azure Storage. Existing cases must be drained before changing
+replay-sensitive workflow code or a state backend.

@@ -1,7 +1,7 @@
 # Optional Durable Task Scheduler backend
 
 Azure Storage remains the default. Set `DURABLE_BACKEND=durableTaskScheduler`
-to provision the optional managed scheduler and its `document-processor` task hub.
+to provision the optional managed scheduler and its `documentprocessor` task hub.
 It uses the Function app's existing user-assigned identity, with Durable Task Data
 Contributor scoped to that hub. No engine or orchestrator changes are required.
 
