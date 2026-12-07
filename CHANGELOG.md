@@ -12,6 +12,8 @@ commands are verified before checkout/authentication.
 Bootstrap and private handoff select an existing exact azd environment, avoiding
 reinitialization failures during recovery.
 Ingestion checks declare their hook shells explicitly for the pinned azd version.
+Deployment hooks preserve unrelated Event Grid subscriptions, including security
+listeners, while detecting competing pipeline destinations even under other names.
 New private VMs use an explicit ARM-first handoff before running the normal hooks
 and deployment. Their deployment and Blob roles are scoped to the app and data
 account. CLI SDK credentials bind to the checked subscription so managed-identity

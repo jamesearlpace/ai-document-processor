@@ -260,8 +260,10 @@ timeouts for polling latency. See the [trigger comparison](https://learn.microso
 
 The deployment hook verifies the live source, stamps `BUILD_COMMIT`, and continues
 to evaluation when enabled. It creates no Event Grid webhook for polling and
-refuses to proceed if subscriptions remain on the bronze system topic. Drain
-existing work and reconcile old subscriptions/listeners deliberately before
+refuses competing pipeline subscriptions on the bronze system topic. Unrelated
+subscriptions, including security listeners, remain intact and can coexist.
+Detection checks destinations as well as the configured pipeline subscription name.
+Drain existing work and reconcile old pipeline subscriptions/listeners before
 switching. The hook never deletes a subscription automatically. A Development
 host with the production source set to polling registers just one polling listener.
 
@@ -276,7 +278,7 @@ are empty and retain the original names. An alternate app gets deterministic,
 distinct Functions host and Durable hub IDs, avoiding shared-host-storage state
 collisions. The `PROCESSING_FUNCTION_APP_NAME` output selects the exact azd service
 resource, so identical service tags do not select the old app. Keep only one active
-bronze listener; a separate hub does not prevent two apps from processing one upload.
+pipeline bronze listener; a separate hub does not prevent two apps from processing one upload.
 Do not change existing host or hub IDs with unfinished work.
 
 To verify automatic ingestion, upload a fresh marked blob to `bronze` from within
