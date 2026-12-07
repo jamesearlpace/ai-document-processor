@@ -288,6 +288,49 @@ case using its unchanged instance ID. Direct API tests are useful separately but
 do not establish upload-trigger behavior. Repeat the public Event Grid smoke checks
 on the other hosting plan; no fully private Flex support is claimed here.
 
+## Measured polling latency and limits
+
+On 2026-12-07, 200 uploads on runtime commit
+`abca1dcf3394bd55fd1af49dc03962fa615014d8` automatically created 200 Durable
+instances. The deployment used one Dedicated B1 instance in West US 3,
+`LogsAndContainerScan`, eight upload workers, and Durable concurrency limits of
+eight activities and ten orchestrators. The model was `gpt-5-mini`, version
+`2025-08-07`, GlobalStandard capacity 100 in East US.
+
+Latency is the actual Durable `createdTime` minus the UTC timestamp captured just
+after each successful upload acknowledgment. It measures orchestration creation,
+not extraction completion or the time the observer first noticed an instance.
+Nearest-rank results for all 200 uploads were:
+
+| Statistic | Seconds |
+| --- | ---: |
+| p50 | 177.313 |
+| p95 | 302.829 |
+| p99 | 309.907 |
+| Maximum | 313.875 |
+
+The median was about 2 minutes 57 seconds; the longest wait was about 5 minutes
+14 seconds. There were no unstarted instances, negative timing samples, observed
+failed/needs-attention states, or upload/read/run errors. At the final observation,
+six instances had completed and 194 were still running, including 28 waiting for
+review. The run added exactly 200 blobs to a container that grew from 207 to 407.
+An earlier separate 200-upload exercise had unusable timing receipts and is not
+included in these percentiles. This is one 200-document creation-latency sample,
+not a completion/soak test, a latency guarantee, or evidence for 10,000 documents.
+
+For workloads that cannot tolerate waits of several minutes, a queue-based path
+would need additional implementation: the uploader would enqueue the blob
+reference and ETag through the Storage Queue private endpoint, and a queue-triggered
+Function would consume it privately. The producer/adapter must handle the gap
+between blob upload and enqueue, duplicate delivery, reconciliation and poison
+messages. This repository does not implement that path. Microsoft's queue trigger
+uses a [configurable idle polling interval](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-storage-queue-trigger#polling-algorithm)
+with a one-minute maximum by default; that interval is not an end-to-end latency
+guarantee. Event Grid delivery to a broker followed by private Function consumption
+still has a [public-IP delivery leg](https://learn.microsoft.com/en-us/azure/event-grid/managed-service-identity#private-endpoints),
+so it does not meet a requirement that all ingestion traffic stay in private IP
+space. The measured polling path keeps the existing public endpoints disabled.
+
 ## Private App Configuration initialization
 
 Public stores retain their existing ARM key-value deployment. Private stores omit

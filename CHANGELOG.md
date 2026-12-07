@@ -22,6 +22,8 @@ sessions work without an unsupported token tenant argument.
 Private Dedicated deployments can select the existing polling blob trigger source.
 Public/Flex deployments retain Event Grid. Unsupported private Flex combinations
 fail explicitly; polling hooks still run evaluation and refuse competing listeners.
+The private guide records a 200-upload polling measurement (creation latency up to
+5 minutes 14 seconds) and the implementation needed for a private queue alternative.
 Alternate app/plan names preserve existing resources and use separate host/hub IDs.
 An explicit coexistence setting preserves the original Flex subnet delegation;
 the alternate Dedicated app uses the existing integration subnet and its own PE.
