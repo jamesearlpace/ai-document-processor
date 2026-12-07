@@ -6,6 +6,11 @@ Private Dedicated deployments can select the existing polling blob trigger sourc
 Public/Flex deployments retain Event Grid. Unsupported private Flex combinations
 fail explicitly; polling hooks still run evaluation and refuse competing listeners.
 Alternate app/plan names preserve existing resources and use separate host/hub IDs.
+An explicit coexistence setting preserves the original Flex subnet delegation;
+the alternate Dedicated app uses the existing integration subnet and its own PE.
+Private App Configuration uses the same generated settings through a VNet seeding
+hook, with scoped identity checks, bounded role retries and verified writes.
+The storage key-access opt-in now reaches both accounts; its default stays false.
 
 An explicit tune command evaluates the current prompt on deterministic tune and
 holdout splits, tries at most three system-prompt revisions, and writes a local

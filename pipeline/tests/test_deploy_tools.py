@@ -81,6 +81,9 @@ def test_polling_refuses_a_competing_eventgrid_listener():
     {'BLOB_TRIGGER_SOURCE': 'LogsAndContainerScan', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'},
     {'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'},
     {'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'Dedicated'},
+    {'PRESERVE_FLEX_INTEGRATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'Dedicated'},
+    {'PRESERVE_FLEX_INTEGRATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption',
+     'HOSTING_PLAN_NAME_OVERRIDE': 'alternate', 'PROCESSING_FUNCTION_APP_NAME_OVERRIDE': 'alternate'},
 ])
 def test_unsupported_ingestion_fails_clearly(settings):
     with pytest.raises(ValueError):

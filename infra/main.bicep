@@ -121,6 +121,11 @@ param principalId string = ''
 @allowed(['User', 'ServicePrincipal'])
 param principalType string = 'User'
 
+@description('Private App Configuration seed identity. Empty uses the jump VM identity when deployed, otherwise principalId.')
+param appConfigProvisioningPrincipalId string = ''
+@allowed(['User', 'ServicePrincipal'])
+param appConfigProvisioningPrincipalType string = principalType
+
 @description('The name of the Zero Trust VM. If left empty, a random name will be generated.')
 param ztVmName string = ''
 var _ztVmName = !empty(ztVmName) ? ztVmName : 'vm-${take(suffix, 12)}'
@@ -187,6 +192,8 @@ param blobTriggerSource string = 'EventGrid'
 param hostingPlanNameOverride string = ''
 @description('Optional separate app name. Empty preserves the existing generated name; an alternate app gets distinct host and Durable hub IDs.')
 param processingFunctionAppNameOverride string = ''
+@description('Keep an existing Flex appServices subnet delegation; integrate the alternate Dedicated app with appIntSubnet instead.')
+param preserveFlexIntegration bool = false
 
 @description('Enable storage account key access for local development. Should be false in production.')
 param allowStorageKeyAccess bool = false
@@ -244,7 +251,8 @@ var _azureFileStorageAccountPe = !empty(azureFileStorageAccountPe) ? azureFileSt
 
 @description('The name of the Azure Storage Account Private Endpoint. If left empty, a random name will be generated.')
 param processingFuncAppPe string = ''
-var _processingfunctionAppPe = !empty(processingFuncAppPe) ? processingFuncAppPe : 'func-proc-${abbrs.networking.privateEndpoint}${suffix}'
+var _processingfunctionAppPe = !empty(processingFuncAppPe) ? processingFuncAppPe : empty(processingFunctionAppNameOverride)
+  ? 'func-proc-${abbrs.networking.privateEndpoint}${suffix}' : 'func-proc-${abbrs.networking.privateEndpoint}${uniqueString(processingFunctionAppName)}'
 
 @description('The name of the Azure Key Vault Private Endpoint. If left empty, a random name will be generated.')
 param azureKeyvaultPe string = ''
@@ -779,7 +787,7 @@ module vnet './modules/network/vnet.bicep' = if (_networkIsolation && !_vnetReus
     vnetAddress: _vnetAddress
     appServicePlanId: hostingPlan.outputs.resourceId
     appServicePlanName: hostingPlan.outputs.name
-    functionAppHostPlan: functionAppHostPlan
+    functionAppHostPlan: preserveFlexIntegration ? 'FlexConsumption' : functionAppHostPlan
   }
 }
 
@@ -850,6 +858,11 @@ module appConfig './modules/app_config/appconfig.bicep' = {
     //subnetId: (_networkIsolation && !_vnetReuse)?vnet.outputs.appIntSubId:''
     //uaiId: ''  //uaiAppConfig.id
     publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
+    provisioningPrincipalId: !empty(appConfigProvisioningPrincipalId) ? appConfigProvisioningPrincipalId
+      : (_deployVM && _networkIsolation) ? testVmUAI.outputs.principalId : principalId
+    provisioningPrincipalType: !empty(appConfigProvisioningPrincipalId) ? appConfigProvisioningPrincipalType
+      : (_deployVM && _networkIsolation) ? 'ServicePrincipal' : principalType
+    runtimePrincipalId: uaiFrontendMsi.outputs.principalId
   }
 }
 
@@ -923,6 +936,7 @@ module storage './modules/storage/storage-account.bicep' = {
     tags: tags
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
     allowBlobPublicAccess: false // Disable anonymous access
+    allowSharedKeyAccess: allowStorageKeyAccess
     evalLifecycle: true
     containers: [
       { name: 'bronze', publicAccess: 'None' }
@@ -1216,7 +1230,7 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
         version: '3.11'
       }
     } : null
-    virtualNetworkSubnetId: _networkIsolation?vnet.outputs.appServicesSubId:''
+    virtualNetworkSubnetId: !_networkIsolation ? '' : preserveFlexIntegration ? vnet.outputs.appIntSubId : vnet.outputs.appServicesSubId
     siteConfig: {
       alwaysOn: (functionAppHostPlan != 'FlexConsumption') ? true: null
       linuxFxVersion: (functionAppHostPlan != 'FlexConsumption') ? 'Python|3.11' : null
@@ -1451,7 +1465,7 @@ var appConfigDataOwnerIdentityAssignments = [
   }
 ]
 
-var allConfigDataOwnerIdentityAssignments = concat(appConfigDataOwnerIdentityAssignments, [
+var allConfigDataOwnerIdentityAssignments = _networkIsolation ? [] : concat(appConfigDataOwnerIdentityAssignments, [
   {
     principalId: uaiFrontendMsi.outputs.principalId
     roleDefinitionId: appConfigDataOwnerRole.id
@@ -1647,6 +1661,8 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
     testVm
     testVmBastionHost
     testVmReader
+    appConfig
+    appConfigPe
   ]
 }
 

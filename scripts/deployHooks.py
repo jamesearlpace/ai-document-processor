@@ -75,6 +75,8 @@ def check_ingestion(command, values):
 
 def provision(command, values):
     check_ingestion(command, values)
+    from seedAppConfig import seed_from_deployment
+    seed_from_deployment(command, values, required=str(values.get('AZURE_NETWORK_ISOLATION', 'false')).lower() == 'true')
     # Preserve an existing live prompt. Provisioning is not a prompt release.
     for name in ('prompts.yaml', 'review.yaml'):
         exists = azure(command, values, ['storage', 'blob', 'exists', '--account-name', values['AZURE_STORAGE_ACCOUNT'],
