@@ -14,12 +14,34 @@ provides outbound connectivity; it does not provide Event Grid an inbound path.
 See the [Event Grid private-endpoint limitation](https://learn.microsoft.com/en-us/azure/event-grid/managed-service-identity#private-endpoints)
 and [Flex migration guidance](https://learn.microsoft.com/en-us/azure/azure-functions/migration/migrate-plan-consumption-to-flex).
 
-For a private deployment, set the options before provisioning:
+Start from a clean committed checkout and an initialized azd environment. Install
+the [deployment tool prerequisites](evaluation.md) in the Python environment used
+by the hooks (`PYTHON`, or `python` on PATH). For a private deployment, set these
+options before provisioning:
 
 ```sh
 azd env set AZURE_NETWORK_ISOLATION true --no-prompt
 azd env set FUNCTION_APP_HOST_PLAN Dedicated --no-prompt
 azd env set BLOB_TRIGGER_SOURCE LogsAndContainerScan --no-prompt
+```
+
+If deploying the optional jump VM, replace `YOUR_GITHUB_OWNER` below with the owner
+of your published fork. That repository must contain the current checkout's commit
+and be reachable from the VM. Pin the bootstrap to the full 40-character commit
+returned by `git rev-parse HEAD`; a branch name or an unpublished local commit
+cannot bootstrap the VM. These commands work in PowerShell and Bash:
+
+```sh
+azd env set AZURE_DEPLOY_VM true --no-prompt
+azd env set VM_SOURCE_REPOSITORY "YOUR_GITHUB_OWNER/ai-document-processor" --no-prompt
+azd env set VM_SOURCE_COMMIT "$(git rev-parse HEAD)" --no-prompt
+```
+
+If using an existing VNet-connected runner instead, set `AZURE_DEPLOY_VM=false`;
+the VM source settings are not needed. Then provision and deploy from the selected
+private-network runner using the same azd environment:
+
+```sh
 azd provision --no-prompt
 azd deploy --no-prompt
 ```

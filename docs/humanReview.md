@@ -1,5 +1,9 @@
 # Durable human review
 
+Before running the Python tools, install the dependencies and configure the
+explicit environment described in [evaluation prerequisites](evaluation.md).
+Run the commands from the repository root.
+
 For network-isolated automatic uploads, use the supported Dedicated polling
 configuration in [private networking](privateNetworking.md). Public deployments
 retain the Event Grid default.
