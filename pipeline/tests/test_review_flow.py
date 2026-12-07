@@ -284,3 +284,24 @@ def test_notification_failure_is_recorded_without_blocking_or_leaking_error():
     assert drive(context, [decision()], settings={'notify_enabled': True}) == 'completed'
     assert any(item['event'] == 'notification_failed' for item in context.records[-1]['history'])
     assert 'secret webhook URL' not in json.dumps(context.records)
+
+
+def test_retention_applies_only_after_case_finishes():
+    context = Context()
+    assert drive(context, [decision()], settings={'record_retention_seconds': 86400}) == 'completed'
+    assert all('ttl' not in record for record in context.records if record['status'] == 'awaiting_review')
+    assert context.records[-1]['ttl'] == 86400
+    assert context.records[-1]['expires'] == '2026-01-02T00:00:00+00:00'
+
+
+def test_correction_telemetry_contains_field_names_without_values(monkeypatch, caplog):
+    import logging
+    from activities import updateReview
+    monkeypatch.setattr(updateReview, 'write_record', lambda record: {'id': record['id']})
+    record = {'id': 'case', 'status': 'processing', 'created': '2026-01-01T00:00:00Z',
+              'updated': '2026-01-01T00:01:00Z', 'history': [{'event': 'approved', 'actor': 'reviewer'}],
+              'corrections': [{'field': 'vendor', 'original': 'ZEBRA-sensitive-before', 'corrected': 'ZEBRA-sensitive-after'}]}
+    with caplog.at_level(logging.INFO):
+        updateReview.run.build().get_user_function()(record)
+    assert 'vendor' in caplog.text
+    assert 'ZEBRA-sensitive' not in caplog.text

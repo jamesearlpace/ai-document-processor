@@ -8,6 +8,7 @@ from urllib.parse import quote
 import azure.functions as func
 import azure.durable_functions as df
 from azure.core import MatchConditions
+from azure.core.exceptions import ResourceModifiedError
 from pipelineUtils import review_store
 from pipelineUtils.blob_functions import blob_service_client
 from pipelineUtils.review_auth import authorize, authorize_rules, AuthorizationError, mode
@@ -95,8 +96,11 @@ async def get_document(req: func.HttpRequest):
     properties = await asyncio.to_thread(blob.get_blob_properties)
     if properties.size > 50 * 1024 * 1024:
         return response({'error': 'Document exceeds the 50MB download limit'}, 413)
-    content = await asyncio.to_thread(lambda: blob.download_blob(
-        etag=record.get('source_etag', properties.etag), match_condition=MatchConditions.IfNotModified).readall())
+    try:
+        content = await asyncio.to_thread(lambda: blob.download_blob(
+            etag=record.get('source_etag') or properties.etag, match_condition=MatchConditions.IfNotModified).readall())
+    except ResourceModifiedError:
+        return response({'error': 'The source was replaced after this case started'}, 409)
     return func.HttpResponse(content, mimetype=properties.content_settings.content_type or 'application/octet-stream',
         headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(PurePosixPath(record['document_name']).name)})
 
