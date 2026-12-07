@@ -161,7 +161,8 @@ def test_history_counts_writes_that_never_created_a_review_record(journal):
             events += [{'EventType': 'TaskFailed', 'FunctionName': 'callAoai'}]
         events += [{'EventType': 'ExecutionCompleted'}]
         observations[identifier] = {'http_status': 200, 'raw_file': f'{identifier}.json', 'body': {
-            'instanceId': identifier, 'runtimeStatus': 'Failed' if index == 0 else 'Completed', 'historyEvents': events}}
+            'instanceId': identifier, 'runtimeStatus': 'Failed' if index == 0 else 'Completed', 'historyEvents': events,
+            'input': json.dumps({'container': 'bronze', 'name': 'bronze/' + name, 'source_etag': f'etag-{index}'})}}
     result = recovery.summarize_histories(journal.report, observations)
     assert result['record_write_failed_attempts'] == 5
     assert result['record_write_affected_cases'] == 1

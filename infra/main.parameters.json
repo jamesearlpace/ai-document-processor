@@ -35,6 +35,12 @@
         "vmSize": {
             "value": "${AZURE_VM_SIZE}"
         },
+        "vmSourceRepository": {
+            "value": "${VM_SOURCE_REPOSITORY=Azure/ai-document-processor}"
+        },
+        "vmSourceCommit": {
+            "value": "${VM_SOURCE_COMMIT=}"
+        },
         "aoaiLocation": {
             "value": "${AOAI_LOCATION}"
         },
