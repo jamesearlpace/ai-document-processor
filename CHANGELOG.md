@@ -7,6 +7,8 @@ Reader role definition, correcting an unrelated Key Vault role ID.
 
 The unattended VM bootstrap no longer depends on GitHub Desktop, WSL updates or
 interactive editor extensions. Those optional tools can be installed by the VM user.
+Transient Chocolatey HTTP 503 responses receive bounded retries, and required
+commands are verified before checkout/authentication.
 New private VMs use an explicit ARM-first handoff before running the normal hooks
 and deployment. Their deployment and Blob roles are scoped to the app and data
 account. CLI SDK credentials bind to the checked subscription so managed-identity

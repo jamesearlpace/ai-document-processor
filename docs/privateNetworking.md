@@ -162,6 +162,33 @@ are not required for the Windows deployment commands. If needed, install them
 separately after signing in as the interactive VM user; their setup is not a
 bootstrap prerequisite.
 
+Chocolatey HTTP 503 feed failures receive at most three attempts, ten seconds
+apart, within the bootstrap deadline; a zero exit code with that failure is not
+accepted. Required commands and Python/azd versions are checked before checkout
+and authentication. After a terminal bootstrap failure, inspect its logs and
+installed tools before retrying; confirm no installer remains active. Keep the
+published source pin and record any scoped prerequisite repair. A manual repair
+does not turn the failed extension or deployment into successful evidence.
+
+For a terminal package-feed failure with no installer still running, the VM's
+existing privileged bootstrap runner can resume only missing required packages.
+Set the original tenant/subscription/group/environment and managed-identity client
+and principal IDs, plus the full published repair commit in `VM_SOURCE_COMMIT`.
+This command also resumes the pinned checkout, explicit identity verification,
+development dependencies and configuration seed; it skips existing commands and
+optional GUI/npm setup. It does not redeploy infrastructure or clear failed ARM
+status. After it succeeds, continue the same-environment output import and normal
+hooks/deployment above, recording the original failure and manual recovery separately.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+if ($env:VM_SOURCE_COMMIT -notmatch '^[0-9a-f]{40}$') { throw 'A full published repair commit is required' }
+$recoveryScript = 'C:\WindowsAzure\Logs\adp-bootstrap-recovery.ps1'
+Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/$env:VM_SOURCE_REPOSITORY/$env:VM_SOURCE_COMMIT/infra/install.ps1" -OutFile $recoveryScript -TimeoutSec 60
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $recoveryScript -azureTenantID $env:AZURE_TENANT_ID -azureSubscriptionID $env:AZURE_SUBSCRIPTION_ID -AzureResourceGroupName $env:AZURE_RESOURCE_GROUP -AzdEnvName $env:AZURE_ENV_NAME -ManagedIdentityClientId $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID -ManagedIdentityPrincipalId $env:TEST_VM_MANAGED_IDENTITY_PRINCIPAL_ID -SourceRepository $env:VM_SOURCE_REPOSITORY -SourceCommit $env:VM_SOURCE_COMMIT -ResumeAfterPackageFailure
+if ($LASTEXITCODE -ne 0) { throw 'Scoped bootstrap recovery failed; inspect logs before continuing' }
+```
+
 Run deployment hooks and data-plane tools from a host with access to the private
 services. The template keeps the Function public endpoint disabled. Startup,
 preprovision and predeploy checks reject unsupported combinations. Direct ARM
