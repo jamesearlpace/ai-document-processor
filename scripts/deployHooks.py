@@ -10,6 +10,8 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'pipeline'))
+from pipelineUtils.blob_trigger import blob_trigger_source  # noqa: E402
 
 
 class Commands:
@@ -34,12 +36,14 @@ class Commands:
         return result.stdout
 
 
-def environment(command):
+def environment(command, require_outputs=True):
     selected = os.getenv('AZURE_ENV_NAME')
     if not selected:
         raise ValueError('AZURE_ENV_NAME must select an existing environment')
     values = json.loads(command.run(['azd', 'env', 'get-values', '--environment', selected,
                                      '--output', 'json', '--no-prompt'], secret=True))
+    if not require_outputs:
+        return values
     required = ('AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_RESOURCE_GROUP',
                 'PROCESSING_FUNCTION_APP_NAME', 'AZURE_STORAGE_ACCOUNT', 'BRONZE_SYSTEM_TOPIC_NAME')
     if any(not values.get(key) for key in required):
@@ -60,7 +64,17 @@ def azure(command, values, words, secret=False):
     return json.loads(output) if output.strip() else None
 
 
+def check_ingestion(command, values):
+    settings = azure(command, values, ['functionapp', 'config', 'appsettings', 'list',
+        '-g', values['AZURE_RESOURCE_GROUP'], '-n', values['PROCESSING_FUNCTION_APP_NAME'],
+        '--query', "[?name=='BLOB_TRIGGER_SOURCE' || name=='FUNCTION_APP_HOST_PLAN' || name=='AZURE_NETWORK_ISOLATION'].{name:name,value:value}"])
+    source = blob_trigger_source({item['name']: item['value'] for item in settings})
+    print('Live blob trigger source: ' + source, flush=True)
+    return source
+
+
 def provision(command, values):
+    check_ingestion(command, values)
     # Preserve an existing live prompt. Provisioning is not a prompt release.
     for name in ('prompts.yaml', 'review.yaml'):
         exists = azure(command, values, ['storage', 'blob', 'exists', '--account-name', values['AZURE_STORAGE_ACCOUNT'],
@@ -75,6 +89,7 @@ def provision(command, values):
 
 def deploy(command, values, evaluate=None):
     app, group = values['PROCESSING_FUNCTION_APP_NAME'], values['AZURE_RESOURCE_GROUP']
+    source = check_ingestion(command, values)
     commit = command.run(['git', 'rev-parse', 'HEAD']).strip()
     if not re.fullmatch('[0-9a-f]{40}', commit) or command.run(['git', 'status', '--porcelain', '--untracked-files=no']).strip():
         raise ValueError('Deploy from a clean committed checkout to stamp BUILD_COMMIT')
@@ -90,7 +105,11 @@ def deploy(command, values, evaluate=None):
     subscriptions = azure(command, values, ['eventgrid', 'system-topic', 'event-subscription', 'list',
         '-g', group, '--system-topic-name', topic])
     existing = next((item for item in subscriptions if item['name'] == name), None)
-    if existing:
+    if source == 'LogsAndContainerScan':
+        if subscriptions:
+            raise RuntimeError('Polling must be the sole bronze listener; reconcile existing Event Grid subscriptions before switching')
+        print('Polling blob trigger selected; no Event Grid webhook is created; continuing to evaluation', flush=True)
+    elif existing:
         if existing.get('provisioningState') != 'Succeeded':
             raise RuntimeError('Existing Event Grid subscription is not Succeeded; reconcile it before retrying')
         print('Event Grid subscription already exists; continuing to evaluation', flush=True)
@@ -126,11 +145,17 @@ def deploy(command, values, evaluate=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('provision', 'deploy'))
+    parser.add_argument('phase', choices=('preprovision', 'provision', 'predeploy', 'deploy'))
     parser.add_argument('--timeout-seconds', type=int, default=1800)
     args = parser.parse_args()
     command = Commands(args.timeout_seconds)
-    values = environment(command)
+    values = environment(command, require_outputs=args.phase != 'preprovision')
+    if args.phase == 'preprovision':
+        print('Configured blob trigger source: ' + blob_trigger_source(values), flush=True)
+        return 0
+    if args.phase == 'predeploy':
+        check_ingestion(command, values)
+        return 0
     return (provision if args.phase == 'provision' else deploy)(command, values)
 
 

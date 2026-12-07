@@ -180,6 +180,14 @@ param userPrincipalType string = principalType
 @allowed(['Dedicated', 'FlexConsumption'])
 param functionAppHostPlan string
 
+@description('EventGrid is the default. Private automatic ingestion requires Dedicated and LogsAndContainerScan.')
+@allowed(['EventGrid', 'LogsAndContainerScan'])
+param blobTriggerSource string = 'EventGrid'
+@description('Optional separate hosting plan name. Empty preserves the existing generated name.')
+param hostingPlanNameOverride string = ''
+@description('Optional separate app name. Empty preserves the existing generated name; an alternate app gets distinct host and Durable hub IDs.')
+param processingFunctionAppNameOverride string = ''
+
 @description('Enable storage account key access for local development. Should be false in production.')
 param allowStorageKeyAccess bool = false
 
@@ -190,8 +198,9 @@ var openaiApiVersion = '2024-10-21'
 var openaiModel = 'gpt-5-mini'
 var functionRuntime = 'python'
 
-var hostingPlanName = '${abbrs.compute.appServicePlan}${suffix}'
-var processingFunctionAppName = '${abbrs.compute.functionApp}processing-${suffix}'
+var hostingPlanName = empty(hostingPlanNameOverride) ? '${abbrs.compute.appServicePlan}${suffix}' : hostingPlanNameOverride
+var processingFunctionAppName = empty(processingFunctionAppNameOverride) ? '${abbrs.compute.functionApp}processing-${suffix}' : processingFunctionAppNameOverride
+var alternateAppHubName = 'Hub${uniqueString(processingFunctionAppName)}'
 var storageAccountName = '${abbrs.storage.storageAccount}${suffix}data'
 var funcStorageName = '${abbrs.storage.storageAccount}${suffix}func'
 var keyVaultName = '${abbrs.security.keyVault}${suffix}'
@@ -1086,6 +1095,7 @@ module durableScheduler './modules/compute/durable-task-scheduler.bicep' = if (d
     capacity: durableSchedulerCapacity
     principalId: uaiFrontendMsi.outputs.principalId
     clientId: uaiFrontendMsi.outputs.clientId
+    taskHubName: empty(processingFunctionAppNameOverride) ? 'documentprocessor' : alternateAppHubName
     networkIsolation: _networkIsolation
     subnetId: !_networkIsolation ? '' : _vnetReuse ? durableSchedulerSubnetId : vnet.outputs.aiSubId
     virtualNetworkId: !_networkIsolation ? '' : _vnetReuse
@@ -1097,6 +1107,9 @@ module durableScheduler './modules/compute/durable-task-scheduler.bicep' = if (d
 
 
 var commonAppSettings = {
+  BLOB_TRIGGER_SOURCE: blobTriggerSource
+  FUNCTION_APP_HOST_PLAN: functionAppHostPlan
+  AZURE_NETWORK_ISOLATION: string(_networkIsolation)
   HUMAN_REVIEW_ENABLED: string(humanReviewEnabled)
   COSMOS_DB_REVIEWS_CONTAINER: reviewContainerName
   REVIEW_CONFIG_FILE: reviewConfigFile
@@ -1156,6 +1169,10 @@ var planSpecificAppSettings = functionAppHostPlan == 'FlexConsumption'
   : dedicatedAppSettings
 
 var functionAppSettings = union(commonAppSettings, planSpecificAppSettings,
+  empty(processingFunctionAppNameOverride) ? {} : {
+    AzureFunctionsWebHost__hostid: 'host${uniqueString(processingFunctionAppName)}'
+    AzureFunctionsJobHost__extensions__durableTask__hubName: alternateAppHubName
+  },
   durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.appSettings : {},
   empty(reviewAuthSecretUri) ? {} : { REVIEW_AUTH_CLIENT_SECRET: '@Microsoft.KeyVault(SecretUri=${reviewAuthSecretUri})' },
   empty(reviewNotifySecretUri) ? {} : { REVIEW_NOTIFY_URL: '@Microsoft.KeyVault(SecretUri=${reviewNotifySecretUri})' })
@@ -1664,7 +1681,7 @@ output FUNCTION_APP_NAME string = processingFunctionApp.outputs.name
 output DURABLE_BACKEND string = durableBackend
 output DURABLE_TASK_SCHEDULER_ID string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.id : ''
 output DURABLE_TASK_SCHEDULER_ENDPOINT string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.endpoint : ''
-output DURABLE_TASK_HUB_NAME string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.taskHubName : ''
+output DURABLE_TASK_HUB_NAME string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.taskHubName : empty(processingFunctionAppNameOverride) ? '' : alternateAppHubName
 output AZURE_STORAGE_ACCOUNT string = storage.outputs.name
 // output FUNCTION_URL string = processingFunctionApp.outputs.uri
 output OPENAI_API_VERSION string = openaiApiVersion

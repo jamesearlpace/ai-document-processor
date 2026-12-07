@@ -20,6 +20,18 @@
         "networkIsolation": {
             "value": "${AZURE_NETWORK_ISOLATION}"
         },
+        "functionAppHostPlan": {
+            "value": "${FUNCTION_APP_HOST_PLAN}"
+        },
+        "blobTriggerSource": {
+            "value": "${BLOB_TRIGGER_SOURCE=EventGrid}"
+        },
+        "hostingPlanNameOverride": {
+            "value": "${HOSTING_PLAN_NAME_OVERRIDE=}"
+        },
+        "processingFunctionAppNameOverride": {
+            "value": "${PROCESSING_FUNCTION_APP_NAME_OVERRIDE=}"
+        },
         "ai_vision_enabled": {
             "value": "${AI_VISION_ENABLED}"
         },

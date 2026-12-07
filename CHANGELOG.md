@@ -2,6 +2,11 @@
 
 ## Unreleased pipeline fixes
 
+Private Dedicated deployments can select the existing polling blob trigger source.
+Public/Flex deployments retain Event Grid. Unsupported private Flex combinations
+fail explicitly; polling hooks still run evaluation and refuse competing listeners.
+Alternate app/plan names preserve existing resources and use separate host/hub IDs.
+
 An explicit tune command evaluates the current prompt on deterministic tune and
 holdout splits, tries at most three system-prompt revisions, and writes a local
 proposal only when holdout gain and field-regression guards pass. It refuses small
