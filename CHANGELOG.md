@@ -19,6 +19,10 @@ does not resend an ambiguous approval. HTTP 503 responses and unknown outcomes
 are separate counts. Record-write failure counts require complete Durable history
 reconciliation; review-API coverage alone cannot establish them.
 
+The optional private-network VM bootstraps from an explicit repository and
+commit, selects its assigned managed identity, and bounds unattended commands.
+It verifies its Azure VM metadata and leaves any restart outside the extension.
+
 ## 0.1.0-review-preview
 
 This preview adds an optional human review gate to the document processor. Review

@@ -206,8 +206,18 @@ def summarize_histories(report, observations):
         item = {'name': name, 'etag': upload.get('etag'), 'case_id': identifier,
                 'history_file': observation.get('raw_file'), 'runtime_status': body.get('runtimeStatus')}
         mapping.append(item)
+        source = body.get('input')
+        try:
+            for _ in range(3):
+                if not isinstance(source, str):
+                    break
+                source = json.loads(source)
+        except (ValueError, TypeError):
+            source = None
         if (not identifier or observation.get('http_status') != 200 or body.get('instanceId') != identifier
-                or not isinstance(events, list) or not any(e.get('EventType') == 'ExecutionStarted' for e in events)):
+                or not isinstance(events, list) or not any(e.get('EventType') == 'ExecutionStarted' for e in events)
+                or not isinstance(source, dict) or source.get('container') != 'bronze'
+                or source.get('name') not in (name, 'bronze/' + name) or source.get('source_etag') != upload.get('etag')):
             unknown.append(name)
             continue
         if body.get('runtimeStatus') not in ('Completed', 'Failed', 'Terminated', 'Canceled'):
