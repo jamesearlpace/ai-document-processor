@@ -177,8 +177,8 @@ and principal IDs, plus the full published repair commit in `VM_SOURCE_COMMIT`.
 This command also resumes the pinned checkout, explicit identity verification,
 development dependencies and configuration seed; it skips existing commands and
 optional GUI/npm setup. It does not redeploy infrastructure or clear failed ARM
-status. After it succeeds, continue the same-environment output import and normal
-hooks/deployment above, recording the original failure and manual recovery separately.
+status. After it succeeds, continue the same-environment handoff below and normal
+hooks/deployment, recording the original failure and manual recovery separately.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -188,6 +188,52 @@ Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/$env:
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $recoveryScript -azureTenantID $env:AZURE_TENANT_ID -azureSubscriptionID $env:AZURE_SUBSCRIPTION_ID -AzureResourceGroupName $env:AZURE_RESOURCE_GROUP -AzdEnvName $env:AZURE_ENV_NAME -ManagedIdentityClientId $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID -ManagedIdentityPrincipalId $env:TEST_VM_MANAGED_IDENTITY_PRINCIPAL_ID -SourceRepository $env:VM_SOURCE_REPOSITORY -SourceCommit $env:VM_SOURCE_COMMIT -ResumeAfterPackageFailure
 if ($LASTEXITCODE -ne 0) { throw 'Scoped bootstrap recovery failed; inspect logs before continuing' }
 ```
+
+If the failed parent deployment has no outputs, import the needed values from its
+successful nested deployments instead. In the same authenticated VM environment,
+set `PROCESSING_FUNCTION_APP_NAME` to the exact app from the provisioning record;
+do not select an app by shared service tags. After `azd init` for the same environment,
+run this PowerShell 7.4 block instead of the parent-output loop above. It reads only
+named non-secret outputs and live ingestion settings; it does not rerun provisioning.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+function Read-RecoveredOutput($deployment, $output) {
+  $result = az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $deployment --query "{state:properties.provisioningState,value:properties.outputs.$output.value}" --output json --only-show-errors | ConvertFrom-Json
+  if ($result.state -ne 'Succeeded' -or -not $result.value) { throw "Required output unavailable: $deployment/$output" }
+  return [string]$result.value
+}
+$values = [ordered]@{
+  AZURE_TENANT_ID = $env:AZURE_TENANT_ID
+  AZURE_SUBSCRIPTION_ID = $env:AZURE_SUBSCRIPTION_ID
+  AZURE_RESOURCE_GROUP = $env:AZURE_RESOURCE_GROUP
+  PROCESSING_FUNCTION_APP_NAME = (Read-RecoveredOutput $env:PROCESSING_FUNCTION_APP_NAME 'name')
+  AZURE_LOCATION = (Read-RecoveredOutput $env:PROCESSING_FUNCTION_APP_NAME 'location')
+  PROCESSING_FUNCTION_URL = ('https://' + (Read-RecoveredOutput $env:PROCESSING_FUNCTION_APP_NAME 'defaultHostname'))
+  AZURE_STORAGE_ACCOUNT = (Read-RecoveredOutput 'storage' 'name')
+  FUNCTION_STORAGE_ACCOUNT = (Read-RecoveredOutput 'procfuncstorage' 'name')
+  BRONZE_SYSTEM_TOPIC_NAME = (Read-RecoveredOutput 'bronzeEventGridTopic' 'name')
+  APP_CONFIG_NAME = (Read-RecoveredOutput 'appconfig' 'name')
+}
+if ($values.PROCESSING_FUNCTION_APP_NAME -ne $env:PROCESSING_FUNCTION_APP_NAME) { throw 'Recovered app differs' }
+$values.FUNCTION_APP_NAME = $values.PROCESSING_FUNCTION_APP_NAME
+$settings = az functionapp config appsettings list --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $values.PROCESSING_FUNCTION_APP_NAME --query "[?name=='AZURE_NETWORK_ISOLATION' || name=='FUNCTION_APP_HOST_PLAN' || name=='BLOB_TRIGGER_SOURCE' || name=='DataStorage__accountName'].{name:name,value:value}" --output json --only-show-errors | ConvertFrom-Json
+foreach ($setting in $settings) { $values[$setting.name] = $setting.value }
+if ($values.AZURE_NETWORK_ISOLATION -ne 'true' -or $values.FUNCTION_APP_HOST_PLAN -ne 'Dedicated' -or $values.BLOB_TRIGGER_SOURCE -ne 'LogsAndContainerScan' -or $values.DataStorage__accountName -ne $values.AZURE_STORAGE_ACCOUNT) { throw 'Live private ingestion settings differ' }
+$values.Remove('DataStorage__accountName')
+foreach ($entry in $values.GetEnumerator()) {
+  azd env set $entry.Key $entry.Value --environment $env:AZURE_ENV_NAME --no-prompt
+}
+azd hooks run postprovision --environment $env:AZURE_ENV_NAME --no-prompt
+azd deploy --environment $env:AZURE_ENV_NAME --no-prompt
+```
+
+Keep `PYTHON` set to the pinned development environment and use the explicit
+managed-identity authentication shown earlier. The normal hooks still check live
+configuration, seed the private store, upload initial prompts, stamp the deployed
+commit and evaluate when enabled. Model metadata is read from live configuration;
+this recovery does not invent missing parent outputs or change the failed status.
 
 Run deployment hooks and data-plane tools from a host with access to the private
 services. The template keeps the Function public endpoint disabled. Startup,
