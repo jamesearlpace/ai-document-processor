@@ -131,7 +131,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Deployment dependencies failed to install' }
 az login --identity --client-id $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID --output none
 az account set --subscription $env:AZURE_SUBSCRIPTION_ID
 azd auth login --managed-identity --client-id $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID --tenant-id $env:AZURE_TENANT_ID --no-prompt
-azd init --environment $env:AZURE_ENV_NAME --no-prompt
+$environments = azd env list --output json --no-prompt | ConvertFrom-Json
+$matchingEnvironments = @($environments | Where-Object { $_.Name -ceq $env:AZURE_ENV_NAME })
+if ($matchingEnvironments.Count -gt 1) { throw 'Duplicate environment names' }
+if ($matchingEnvironments.Count -eq 1) {
+  azd env select $env:AZURE_ENV_NAME --no-prompt
+} else {
+  azd init --environment $env:AZURE_ENV_NAME --no-prompt
+}
+if ((azd env get-value AZURE_ENV_NAME --environment $env:AZURE_ENV_NAME --no-prompt).Trim() -cne $env:AZURE_ENV_NAME) { throw 'Selected environment differs' }
 $outputs = az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --query properties.outputs --output json --only-show-errors | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or -not $outputs.PROCESSING_FUNCTION_APP_NAME.value) { throw 'Deployment outputs are missing' }
 foreach ($output in $outputs.PSObject.Properties) {
@@ -192,7 +200,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Scoped bootstrap recovery failed; inspect logs
 If the failed parent deployment has no outputs, import the needed values from its
 successful nested deployments instead. In the same authenticated VM environment,
 set `PROCESSING_FUNCTION_APP_NAME` to the exact app from the provisioning record;
-do not select an app by shared service tags. After `azd init` for the same environment,
+do not select an app by shared service tags. After selecting the exact existing azd
+environment (or initializing it only when absent) with the commands above,
 run this PowerShell 7.4 block instead of the parent-output loop above. It reads only
 named non-secret outputs and live ingestion settings; it does not rerun provisioning.
 

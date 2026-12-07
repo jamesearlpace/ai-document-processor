@@ -75,6 +75,20 @@ function Invoke-BoundedNative {
   return $stdout
 }
 
+function Select-BootstrapEnvironment {
+  param([string]$Name)
+  $environments = Invoke-BoundedNative azd @('env', 'list', '--output', 'json', '--no-prompt') | ConvertFrom-Json
+  $matchingEnvironments = @($environments | Where-Object { $_.Name -ceq $Name })
+  if ($matchingEnvironments.Count -gt 1) { throw 'Duplicate azd environment names' }
+  if ($matchingEnvironments.Count -eq 1) {
+    Invoke-BoundedNative azd @('env', 'select', $Name, '--no-prompt')
+  } else {
+    Invoke-BoundedNative azd @('init', '--environment', $Name, '--no-prompt')
+  }
+  $selected = (Invoke-BoundedNative azd @('env', 'get-value', 'AZURE_ENV_NAME', '--environment', $Name, '--no-prompt')).Trim()
+  if ($selected -cne $Name) { throw 'Selected azd environment differs' }
+}
+
 Start-Transcript -Path C:\WindowsAzure\Logs\CMFAI_CustomScriptExtension.txt -Append
 
 [Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
@@ -181,8 +195,8 @@ if (-not $ResumeAfterPackageFailure) {
   Invoke-BoundedNative npm @('install', '-g', 'typescript')
 }
 
-write-host "Initializing AZD";
-Invoke-BoundedNative azd @('init', '-e', $AzdEnvName, '--no-prompt')
+write-host "Selecting AZD environment";
+Select-BootstrapEnvironment $AzdEnvName
 
 write-host "Installing the pinned deployment tools";
 Invoke-BoundedNative python @('-m', 'venv', '.venv')
