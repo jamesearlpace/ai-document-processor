@@ -33,11 +33,11 @@ hooks:
   postdeploy:
     posix:
       run: scripts/postDeploy.sh
-      interactive: false
+      interactive: true
       continueOnError: false
     windows:
       run: scripts/postDeploy.ps1
-      interactive: false
+      interactive: true
       continueOnError: false
   predeploy:
     posix:

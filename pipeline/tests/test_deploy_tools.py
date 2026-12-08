@@ -187,6 +187,18 @@ def test_secret_subprocess_timeout_does_not_print_arguments(monkeypatch):
     assert 'SECRET' not in str(error.value)
 
 
+def test_console_bound_hook_commands_keep_stdin_closed_and_secrets_captured(capsys):
+    import sys
+    command = Commands(10)
+    assert command.run([sys.executable, '-c',
+        "import sys; print('closed' if sys.stdin.read() == '' else 'open')"]).strip() == 'closed'
+    with pytest.raises(RuntimeError) as error:
+        command.run([sys.executable, '-c',
+            "import sys; print('SECRET'); print('SECRET', file=sys.stderr); sys.exit(1)"], secret=True)
+    captured = capsys.readouterr()
+    assert 'SECRET' not in str(error.value) + captured.out + captured.err
+
+
 def test_load_coverage_reports_missing_and_duplicate_documents():
     records = [{'id': 'one', 'document_name': 'a'}, {'id': 'two', 'document_name': 'a'}]
     assert coverage(records, ['a', 'b']) == {'missing': ['b'], 'duplicates': {'a': ['one', 'two']}, 'case_count': 2}

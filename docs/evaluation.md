@@ -94,6 +94,12 @@ defaults to 1800 and cannot exceed 3600. Use your environment's approved identit
 wrapper when invoking hooks or SDK scripts. A function key or token stays in an
 environment variable; do not put it in a command line or URL.
 
+The postdeploy hook uses azd's `interactive: true` console binding on Windows and
+POSIX so a successful normal `azd deploy --no-prompt` displays the evaluation
+report. The hook itself never prompts: its subprocess input remains closed,
+timeouts and secret redaction remain active, and evaluation failures still stop
+deployment. See the [azd hook schema](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/azd-schema#hook-definition).
+
 New data storage accounts receive a lifecycle policy deleting base blobs under
 `bronze/_eval/`, `silver/_eval/`, `gold/_eval/` and `prompts/_eval/` after seven days
 without modification. For a reused account, merge these prefixes into its existing
