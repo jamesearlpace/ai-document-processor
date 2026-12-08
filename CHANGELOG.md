@@ -12,6 +12,8 @@ commands are verified before checkout/authentication.
 Bootstrap and private handoff select an existing exact azd environment, avoiding
 reinitialization failures during recovery.
 Ingestion checks declare their hook shells explicitly for the pinned azd version.
+Postdeploy hooks bind to the console so normal successful azd deployments display
+evaluation scores, while child commands remain noninteractive and bounded.
 Deployment hooks preserve unrelated Event Grid subscriptions, including security
 listeners, while detecting competing pipeline destinations even under other names.
 New private VMs use an explicit ARM-first handoff before running the normal hooks
