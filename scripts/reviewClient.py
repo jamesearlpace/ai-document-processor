@@ -49,6 +49,18 @@ class ReviewClient:
             raise RuntimeError('Review read returned HTTP ' + str(response.status_code))
         return response.json()
 
+    def wait_for_command(self, identifier, command_id):
+        if not command_id:
+            raise ValueError('A command ID is required for confirmation')
+        while True:
+            record = self.get('reviews/' + identifier)
+            if any(item.get('command_id') == command_id for item in record.get('history', [])):
+                return record
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Command confirmation pending; read the case using the command ID, do not resend')
+            time.sleep(min(1, remaining))
+
     def records(self, status):
         cursor, seen = None, set()
         while True:

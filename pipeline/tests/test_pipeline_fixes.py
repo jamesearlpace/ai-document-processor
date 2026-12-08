@@ -160,6 +160,57 @@ def test_content_logging_requires_opt_in(runtime, caplog):
         assert 'ZEBRA-visible' in caplog.text
 
 
+@pytest.mark.parametrize('failed_roles', [('system',), ('user',), ('assistant',), ('system', 'user', 'assistant')])
+def test_history_failure_preserves_one_model_call_and_result(runtime, monkeypatch, caplog, failed_roles):
+    module = runtime.modules['pipelineUtils.azure_openai']
+    writes, calls = [], []
+    def save(identifier, role, content, usage):
+        writes.append((identifier, role, content, usage))
+        if role in failed_roles:
+            raise RuntimeError('ZEBRA-history-secret')
+    result = 'ZEBRA-output'
+    completion = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=result))],
+        usage=SimpleNamespace(prompt_tokens=1, completion_tokens=2, total_tokens=3), model='example')
+    monkeypatch.setattr(module, 'save_chat_message', save)
+    monkeypatch.setattr(module, 'get_bearer_token_provider', lambda *args: lambda: 'synthetic-token')
+    monkeypatch.setattr(module, 'AzureOpenAI', lambda **kwargs: SimpleNamespace(chat=SimpleNamespace(
+        completions=SimpleNamespace(create=lambda **kwargs: (calls.append(kwargs) or completion)))))
+    with caplog.at_level(logging.WARNING):
+        assert module.run_prompt('case-history', 'ZEBRA-system', 'ZEBRA-user') == result
+    assert len(calls) == 1
+    assert [item[1] for item in writes] == ['system', 'user', 'assistant']
+    assert all(item[0] == 'case-history' for item in writes)
+    assert writes[-1][2:] == (result, {'prompt_tokens': 1, 'completion_tokens': 2, 'total_tokens': 3, 'model': 'example'})
+    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == len(failed_roles)
+    assert all('case-history' in record.getMessage() and not record.exc_info for record in warnings)
+    assert all('role ' + role in caplog.text for role in failed_roles)
+    assert 'ZEBRA-' not in caplog.text
+
+
+def test_history_failures_do_not_hide_a_real_model_failure(runtime, monkeypatch, caplog):
+    module = runtime.modules['pipelineUtils.azure_openai']
+    writes, calls = [], []
+    failure = RuntimeError('Model request failed')
+    def save(identifier, role, content, usage):
+        writes.append(role)
+        raise RuntimeError('ZEBRA-history-secret')
+    def create(**kwargs):
+        calls.append(kwargs)
+        raise failure
+    monkeypatch.setattr(module, 'save_chat_message', save)
+    monkeypatch.setattr(module, 'get_bearer_token_provider', lambda *args: lambda: 'synthetic-token')
+    monkeypatch.setattr(module, 'AzureOpenAI', lambda **kwargs: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    with pytest.raises(RuntimeError) as caught:
+        module.run_prompt('case-model-failure', 'ZEBRA-system', 'ZEBRA-user')
+    assert caught.value is failure and len(calls) == 1
+    assert writes == ['system', 'user']
+    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warnings) == 2 and all('case-model-failure' in record.getMessage() for record in warnings)
+    assert 'ZEBRA-' not in caplog.text
+
+
 def test_output_naming_preserves_compatibility_and_separates_folders(runtime):
     path = runtime.modules['activities.writeToBlob'].output_path
     assert path('bronze/a/x.pdf') == 'x-output.json'
@@ -192,6 +243,7 @@ def test_review_off_text_path_retains_baseline_sequence(runtime):
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
     assert next(flow) == 'runDocIntel'
     assert flow.send('extracted') == 'callAoai'
+    assert context.calls[-1][1]['instance_id'] == context.instance_id
     assert flow.send('{"total":12}') == 'writeToBlob'
     with pytest.raises(StopIteration) as stopped:
         flow.send({'success': True})
@@ -204,6 +256,7 @@ def test_multimodal_calls_model_once(runtime):
     context = Context({'multi_modal': True})
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
     assert next(flow) == 'callAoaiMultiModal'
+    assert context.calls[-1][1]['instance_id'] == context.instance_id
     assert flow.send('{}') == 'writeToBlob'
     with pytest.raises(StopIteration):
         flow.send({'success': True})

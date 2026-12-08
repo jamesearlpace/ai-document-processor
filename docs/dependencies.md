@@ -39,4 +39,10 @@ that the deployed version works.
 
 The conversation-history container retains messages for 24 hours by default.
 That existing TTL limits storage but means the chat history is not a permanent
-audit record. Review records have a separate retention policy.
+audit record. All three model-activity history writes (system, user and assistant
+with usage) are best effort. A failed write emits a content-free warning with the
+case ID and role; diagnostic messages or usage entries may be absent. The model
+result is retained, so history-write errors alone do not cause a model retry.
+This is not an exactly-once inference guarantee across crashes or unrelated
+activity failures. Approval and case records remain mandatory and have a separate
+retention policy.

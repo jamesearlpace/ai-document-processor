@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 from pathlib import Path, PurePosixPath
 import re
 from urllib.parse import quote
@@ -175,16 +176,24 @@ async def command(req: func.HttpRequest, client):
         await client.raise_event(identifier, {'decision': 'ReviewDecision', 'retry': 'ReviewRetry', 'cancel': 'ReviewCancel'}[action], payload)
     except Exception:
         return response({'error': 'The instance could not accept the command'}, 409)
-    # Acknowledge only after the sole writer records the command. A sequential
-    # duplicate then observes the new state and reliably receives409.
+    # Submission is accepted, but only the sole writer can confirm the outcome.
+    pending = {'id': identifier, 'command_id': payload['command_id'], 'accepted': True,
+               'confirmation': 'pending', 'message': 'Command accepted for processing; confirmation pending. Check the case using this command ID; do not resend while pending.'}
     deadline = asyncio.get_running_loop().time() + 15
     while asyncio.get_running_loop().time() < deadline:
-        record = await asyncio.to_thread(review_store.read_record, identifier)
+        try:
+            record = await asyncio.wait_for(asyncio.to_thread(review_store.read_record, identifier),
+                                            timeout=max(0, deadline - asyncio.get_running_loop().time()))
+        except asyncio.TimeoutError:
+            return response(pending, 202)
+        except Exception:
+            logging.warning('Command confirmation read failed for case %s (command %s)', identifier, payload['command_id'])
+            return response(pending, 202)
         if record and any(x.get('command_id') == payload['command_id'] for x in record.get('history', [])):
-            return response({'id': identifier, 'command_id': payload['command_id'], 'status': record['status']}, 202)
-        await asyncio.sleep(.2)
-    return response({'id': identifier, 'command_id': payload['command_id'],
-                     'error': 'Command submitted; acknowledgement pending. Read the case before retrying.'}, 503)
+            return response({'id': identifier, 'command_id': payload['command_id'], 'status': record['status'],
+                             'accepted': True, 'confirmation': 'recorded'}, 202)
+        await asyncio.sleep(min(.2, max(0, deadline - asyncio.get_running_loop().time())))
+    return response(pending, 202)
 
 
 @bp.function_name(name='reviewPage')
