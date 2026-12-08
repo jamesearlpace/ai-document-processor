@@ -79,7 +79,7 @@ param blobContainerRetention blobContainerRetentionInfo = {
   days: 7
   enabled: false
 }
-@description('Whether to disable local (key-based) authentication. Defaults to true.')
+@description('Explicitly disable local authentication even when allowSharedKeyAccess is requested. Defaults to false.')
 param disableLocalAuth bool = false
 @description('Role assignments to create for the Storage Account.')
 param roleAssignments roleAssignmentInfo[] = []
@@ -109,7 +109,7 @@ resource newStorageAccount 'Microsoft.Storage/storageAccounts@2024-01-01' = {
     publicNetworkAccess: publicNetworkAccess
     allowBlobPublicAccess: allowBlobPublicAccess
     allowCrossTenantReplication: allowCrossTenantReplication
-    allowSharedKeyAccess: !disableLocalAuth
+    allowSharedKeyAccess: allowSharedKeyAccess && !disableLocalAuth
     supportsHttpsTrafficOnly: true
     dnsEndpointType: dnsEndpointType
     minimumTlsVersion: minimumTlsVersion

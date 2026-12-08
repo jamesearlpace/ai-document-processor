@@ -26,7 +26,9 @@ Param (
 
   [Parameter(Mandatory = $true)]
   [ValidatePattern('^[0-9a-f]{40}$')]
-  [string] $SourceCommit
+  [string] $SourceCommit,
+
+  [switch] $ResumeAfterPackageFailure
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,7 +40,7 @@ if ($compute.subscriptionId -ne $azureSubscriptionID -or $compute.resourceGroupN
 $installDeadline = [DateTime]::UtcNow.AddMinutes(55)
 
 function Invoke-BoundedNative {
-  param([string]$Executable, [string[]]$Arguments)
+  param([string]$Executable, [string[]]$Arguments, [int]$FeedAttempt = 1)
   $remaining = [int]($installDeadline - [DateTime]::UtcNow).TotalSeconds
   if ($remaining -le 0) { throw 'VM bootstrap deadline elapsed' }
   $commandPath = (Get-Command $Executable -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -58,11 +60,33 @@ function Invoke-BoundedNative {
   $stdout = Get-Content -Raw -LiteralPath "$logPrefix.out" -ErrorAction SilentlyContinue
   $stderr = Get-Content -Raw -LiteralPath "$logPrefix.err" -ErrorAction SilentlyContinue
   if ($stderr) { Write-Host $stderr }
+  if ($Executable -eq 'choco' -and ($stdout + $stderr) -match '(?i)(status code[^\r\n]*503|503[^\r\n]*Service Unavailable)') {
+    if ($stdout) { Write-Host $stdout }
+    if ($FeedAttempt -ge 3) { throw 'Chocolatey feed remained unavailable after three attempts' }
+    if (($installDeadline - [DateTime]::UtcNow).TotalSeconds -le 10) { throw 'VM bootstrap deadline elapsed' }
+    Write-Host "Chocolatey feed returned HTTP 503; retrying package command (attempt $($FeedAttempt + 1) of 3)"
+    Start-Sleep -Seconds 10
+    return Invoke-BoundedNative $Executable $Arguments ($FeedAttempt + 1)
+  }
   if ($process.ExitCode -ne 0) {
     if ($stdout) { Write-Host $stdout }
     throw "VM bootstrap command failed: $Executable, exit $($process.ExitCode)"
   }
   return $stdout
+}
+
+function Select-BootstrapEnvironment {
+  param([string]$Name)
+  $environments = Invoke-BoundedNative azd @('env', 'list', '--output', 'json', '--no-prompt') | ConvertFrom-Json
+  $matchingEnvironments = @($environments | Where-Object { $_.Name -ceq $Name })
+  if ($matchingEnvironments.Count -gt 1) { throw 'Duplicate azd environment names' }
+  if ($matchingEnvironments.Count -eq 1) {
+    Invoke-BoundedNative azd @('env', 'select', $Name, '--no-prompt')
+  } else {
+    Invoke-BoundedNative azd @('init', '--environment', $Name, '--no-prompt')
+  }
+  $selected = (Invoke-BoundedNative azd @('env', 'get-value', 'AZURE_ENV_NAME', '--environment', $Name, '--no-prompt')).Trim()
+  if ($selected -cne $Name) { throw 'Selected azd environment differs' }
 }
 
 Start-Transcript -Path C:\WindowsAzure\Logs\CMFAI_CustomScriptExtension.txt -Append
@@ -76,45 +100,63 @@ if (-not (Get-Command choco -ErrorAction SilentlyContinue)) {
 }
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 
-write-host "Installing Visual Studio Code";
-Invoke-BoundedNative choco @('upgrade', 'vscode', '-y', '--ignoredetectedreboot')
+if (-not $ResumeAfterPackageFailure) {
+  write-host "Installing Visual Studio Code";
+  Invoke-BoundedNative choco @('upgrade', 'vscode', '-y', '--ignoredetectedreboot')
+}
 
-write-host "Installing Azure CLI";
-Invoke-BoundedNative choco @('upgrade', 'azure-cli', '-y', '--ignoredetectedreboot')
+if (-not $ResumeAfterPackageFailure -or -not (Get-Command az -ErrorAction SilentlyContinue)) {
+  write-host "Installing Azure CLI";
+  Invoke-BoundedNative choco @('upgrade', 'azure-cli', '-y', '--ignoredetectedreboot')
+}
 
-write-host "Installing GIT";
-Invoke-BoundedNative choco @('upgrade', 'git', '-y', '--ignoredetectedreboot')
+if (-not $ResumeAfterPackageFailure -or -not (Get-Command git -ErrorAction SilentlyContinue)) {
+  write-host "Installing GIT";
+  Invoke-BoundedNative choco @('upgrade', 'git', '-y', '--ignoredetectedreboot')
+}
 
-write-host "Installing NODEJS";
-Invoke-BoundedNative choco @('upgrade', 'nodejs', '-y', '--ignoredetectedreboot')
+if (-not $ResumeAfterPackageFailure -or -not (Get-Command node -ErrorAction SilentlyContinue)) {
+  write-host "Installing NODEJS";
+  Invoke-BoundedNative choco @('upgrade', 'nodejs', '-y', '--ignoredetectedreboot')
+}
 
-write-host "Installing Python311";
-Invoke-BoundedNative choco @('install', 'python311', '-y', '--ignoredetectedreboot')
+if (-not $ResumeAfterPackageFailure -or -not (Get-Command python -ErrorAction SilentlyContinue)) {
+  write-host "Installing Python311";
+  Invoke-BoundedNative choco @('install', 'python311', '-y', '--ignoredetectedreboot')
+}
 #choco install visualstudio2022enterprise -y --ignoredetectedreboot --force
-write-host "Installing AZD";
-Invoke-BoundedNative choco @('install', 'azd', '-y', '--ignoredetectedreboot', '--version', '1.14.100')
+if (-not $ResumeAfterPackageFailure -or -not (Get-Command azd -ErrorAction SilentlyContinue)) {
+  write-host "Installing AZD";
+  Invoke-BoundedNative choco @('install', 'azd', '-y', '--ignoredetectedreboot', '--version', '1.14.100')
+}
 
-write-host "Installing Powershell Core";
-Invoke-BoundedNative choco @('install', 'powershell-core', '-y', '--ignoredetectedreboot')
+if (-not $ResumeAfterPackageFailure -or -not (Get-Command pwsh -ErrorAction SilentlyContinue)) {
+  write-host "Installing Powershell Core";
+  Invoke-BoundedNative choco @('install', 'powershell-core', '-y', '--ignoredetectedreboot')
+}
 
-write-host "Installing Chrome";
-#choco install googlechrome -y --ignoredetectedreboot --force
+if (-not $ResumeAfterPackageFailure) {
+  write-host "Installing Chrome";
+  #choco install googlechrome -y --ignoredetectedreboot --force
 
-write-host "Installing Notepad++";
-Invoke-BoundedNative choco @('install', 'notepadplusplus', '-y', '--ignoredetectedreboot')
-
-write-host "Installing Github Desktop";
-Invoke-BoundedNative choco @('install', 'github-desktop', '-y', '--ignoredetectedreboot')
+  write-host "Installing Notepad++";
+  Invoke-BoundedNative choco @('install', 'notepadplusplus', '-y', '--ignoredetectedreboot')
+}
 
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 
-#install extenstions
-Invoke-BoundedNative 'C:\Program Files\Microsoft VS Code\bin\code.cmd' @('--install-extension', 'ms-azuretools.vscode-bicep', '--force')
-Invoke-BoundedNative 'C:\Program Files\Microsoft VS Code\bin\code.cmd' @('--install-extension', 'ms-azuretools.vscode-azurefunctions', '--force')
-Invoke-BoundedNative 'C:\Program Files\Microsoft VS Code\bin\code.cmd' @('--install-extension', 'ms-python.python', '--force')
-
-write-host "Updating WSL";
-Invoke-BoundedNative wsl.exe @('--update')
+# GitHub Desktop, WSL and editor extensions are optional interactive-user tools.
+# The SYSTEM bootstrap uses Windows Python, PowerShell, Git, Azure CLI and azd.
+$env:Path += ';C:\Program Files\Azure Dev CLI'
+foreach ($tool in @('git', 'az', 'node', 'npm', 'python', 'azd', 'pwsh')) {
+  $null = Get-Command $tool -CommandType Application -ErrorAction Stop
+}
+$pythonVersion = (Invoke-BoundedNative python @('--version')).Trim()
+if ($pythonVersion -notmatch '^Python 3\.11\.') { throw "Required Python 3.11 is unavailable: $pythonVersion" }
+Write-Host $pythonVersion
+$azdPackage = Invoke-BoundedNative choco @('list', '--exact', 'azd', '--limit-output')
+if ($azdPackage -notmatch '(?m)^azd\|1\.14\.100\s*$') { throw 'Required azd package version 1.14.100 is unavailable' }
+Write-Host (Invoke-BoundedNative azd @('version'))
 
 write-host "Downloading repository";
 mkdir C:\github -ea SilentlyContinue
@@ -134,9 +176,6 @@ Invoke-BoundedNative git @('fetch', 'origin', $SourceCommit)
 Invoke-BoundedNative git @('checkout', '--detach', $SourceCommit)
 if ((Invoke-BoundedNative git @('rev-parse', 'HEAD')).Trim() -ne $SourceCommit) { throw 'Checkout commit differs' }
 
-#add azd to path
-$env:Path += ";C:\Program Files\Azure Dev CLI"
-
 write-host "Logging into Azure CLI and AZD";
 $identityToken = Invoke-RestMethod -Uri "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2019-08-01&resource=https%3A%2F%2Fmanagement.azure.com%2F&client_id=$ManagedIdentityClientId" -Headers @{ Metadata = 'true' } -TimeoutSec 30
 $claimBytes = $identityToken.access_token.Split('.')[1].Replace('-', '+').Replace('_', '/')
@@ -150,12 +189,20 @@ $account = Invoke-BoundedNative az @('account', 'show', '--query', '{tenant:tena
 if ($account.tenant -ne $azureTenantID -or $account.id -ne $azureSubscriptionID) { throw 'VM CLI identity scope differs' }
 Invoke-BoundedNative azd @('auth', 'login', '--managed-identity', '--client-id', $ManagedIdentityClientId, '--tenant-id', $azureTenantID, '--no-prompt')
 
-write-host "Installing NPM packages";
-Invoke-BoundedNative npm @('install', '-g', '@azure/static-web-apps-cli')
-Invoke-BoundedNative npm @('install', '-g', 'typescript')
+if (-not $ResumeAfterPackageFailure) {
+  write-host "Installing NPM packages";
+  Invoke-BoundedNative npm @('install', '-g', '@azure/static-web-apps-cli')
+  Invoke-BoundedNative npm @('install', '-g', 'typescript')
+}
 
-write-host "Initializing AZD";
-Invoke-BoundedNative azd @('init', '-e', $AzdEnvName, '--no-prompt')
+write-host "Selecting AZD environment";
+Select-BootstrapEnvironment $AzdEnvName
+
+write-host "Installing the pinned deployment tools";
+Invoke-BoundedNative python @('-m', 'venv', '.venv')
+Invoke-BoundedNative '.\.venv\Scripts\python.exe' @('-m', 'pip', 'install', '-r', 'pipeline/requirements-dev.txt')
+write-host "Seeding private App Configuration from the deployed template";
+Invoke-BoundedNative '.\.venv\Scripts\python.exe' @('scripts/seedAppConfig.py', '--tenant', $azureTenantID, '--subscription', $azureSubscriptionID, '--resource-group', $AzureResourceGroupName, '--timeout-seconds', '600')
 
 write-host "Bootstrap finished; any required VM restart is a separate operator action.";
 

@@ -23,7 +23,7 @@ def clients(args):
     verify_cli(args.tenant, args.subscription)
     api = ReviewClient(args.url, args.timeout_seconds)
     storage = BlobServiceClient(f'https://{args.storage}.blob.core.windows.net',
-        credential=AzureCliCredential(tenant_id=args.tenant, process_timeout=90),
+        credential=AzureCliCredential(subscription=args.subscription, process_timeout=90),
         connection_timeout=15, read_timeout=30, retry_total=0)
     return api, storage
 

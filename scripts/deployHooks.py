@@ -8,8 +8,11 @@ import shutil
 import subprocess
 import sys
 import time
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'pipeline'))
+from pipelineUtils.blob_trigger import blob_trigger_source  # noqa: E402
 
 
 class Commands:
@@ -34,12 +37,14 @@ class Commands:
         return result.stdout
 
 
-def environment(command):
+def environment(command, require_outputs=True):
     selected = os.getenv('AZURE_ENV_NAME')
     if not selected:
         raise ValueError('AZURE_ENV_NAME must select an existing environment')
     values = json.loads(command.run(['azd', 'env', 'get-values', '--environment', selected,
                                      '--output', 'json', '--no-prompt'], secret=True))
+    if not require_outputs:
+        return values
     required = ('AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_RESOURCE_GROUP',
                 'PROCESSING_FUNCTION_APP_NAME', 'AZURE_STORAGE_ACCOUNT', 'BRONZE_SYSTEM_TOPIC_NAME')
     if any(not values.get(key) for key in required):
@@ -60,7 +65,19 @@ def azure(command, values, words, secret=False):
     return json.loads(output) if output.strip() else None
 
 
+def check_ingestion(command, values):
+    settings = azure(command, values, ['functionapp', 'config', 'appsettings', 'list',
+        '-g', values['AZURE_RESOURCE_GROUP'], '-n', values['PROCESSING_FUNCTION_APP_NAME'],
+        '--query', "[?name=='BLOB_TRIGGER_SOURCE' || name=='FUNCTION_APP_HOST_PLAN' || name=='AZURE_NETWORK_ISOLATION'].{name:name,value:value}"])
+    source = blob_trigger_source({item['name']: item['value'] for item in settings})
+    print('Live blob trigger source: ' + source, flush=True)
+    return source
+
+
 def provision(command, values):
+    check_ingestion(command, values)
+    from seedAppConfig import seed_from_deployment
+    seed_from_deployment(command, values, required=str(values.get('AZURE_NETWORK_ISOLATION', 'false')).lower() == 'true')
     # Preserve an existing live prompt. Provisioning is not a prompt release.
     for name in ('prompts.yaml', 'review.yaml'):
         exists = azure(command, values, ['storage', 'blob', 'exists', '--account-name', values['AZURE_STORAGE_ACCOUNT'],
@@ -73,8 +90,46 @@ def provision(command, values):
     return 0
 
 
+def subscription_target(subscription, values):
+    properties = subscription.get('properties', subscription)
+    destination = properties.get('destination') or (properties.get('deliveryWithResourceIdentity') or {}).get('destination') or {}
+    details = destination.get('properties', destination)
+    kind = destination.get('endpointType', '').lower()
+    app_id = (f"/subscriptions/{values['AZURE_SUBSCRIPTION_ID']}/resourceGroups/{values['AZURE_RESOURCE_GROUP']}"
+              f"/providers/Microsoft.Web/sites/{values['PROCESSING_FUNCTION_APP_NAME']}").lower()
+    resource_id = details.get('resourceId', '').lower().rstrip('/')
+    if resource_id == app_id or resource_id.startswith(app_id + '/'):
+        return 'app' if resource_id == app_id + '/functions/start_orchestrator_on_blob' else 'pipeline'
+    if resource_id.endswith('/functions/start_orchestrator_on_blob'):
+        return 'pipeline'
+    endpoint = details.get('endpointUrl') or details.get('endpointBaseUrl')
+    if endpoint:
+        try:
+            parsed = urlsplit(endpoint)
+            if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+                raise ValueError('Invalid endpoint')
+            hosts = {host.rstrip('.').lower() for host in
+                     (values['PROCESSING_FUNCTION_APP_NAME'] + '.azurewebsites.net',
+                      urlsplit(values.get('PROCESSING_FUNCTION_URL', '')).hostname) if host}
+            handler = [value for key, entries in parse_qs(parsed.query).items() if key.lower() == 'functionname' for value in entries]
+            blob_listener = (parsed.path.rstrip('/').lower() == '/runtime/webhooks/blobs'
+                and (not handler or any(value.lower() == 'host.functions.start_orchestrator_on_blob' for value in handler)))
+            if parsed.hostname.rstrip('.').lower() in hosts:
+                return 'app' if blob_listener else 'pipeline'
+            # A base URL can hide the function query. Reconcile old blob-webhook
+            # destinations rather than silently allowing a second pipeline app.
+            if blob_listener:
+                return 'pipeline'
+        except ValueError:
+            raise ValueError('Event Grid destination is malformed; reconcile it before deployment') from None
+    elif not kind or kind == 'webhook' or (kind == 'azurefunction' and not resource_id):
+        raise ValueError('Event Grid destination details are missing; reconcile them before deployment')
+    return 'other'
+
+
 def deploy(command, values, evaluate=None):
     app, group = values['PROCESSING_FUNCTION_APP_NAME'], values['AZURE_RESOURCE_GROUP']
+    source = check_ingestion(command, values)
     commit = command.run(['git', 'rev-parse', 'HEAD']).strip()
     if not re.fullmatch('[0-9a-f]{40}', commit) or command.run(['git', 'status', '--porcelain', '--untracked-files=no']).strip():
         raise ValueError('Deploy from a clean committed checkout to stamp BUILD_COMMIT')
@@ -89,14 +144,22 @@ def deploy(command, values, evaluate=None):
     name = values.get('BRONZE_EVENT_SUBSCRIPTION_NAME', 'bronze-blob-trigger')
     subscriptions = azure(command, values, ['eventgrid', 'system-topic', 'event-subscription', 'list',
         '-g', group, '--system-topic-name', topic])
-    existing = next((item for item in subscriptions if item['name'] == name), None)
-    if existing:
-        if existing.get('provisioningState') != 'Succeeded':
+    targets = [(item, subscription_target(item, values)) for item in subscriptions]
+    existing = next((item for item, _ in targets if item['name'].lower() == name.lower()), None)
+    pipeline = [(item, target) for item, target in targets if target != 'other' or item['name'].lower() == name.lower()]
+    if source == 'LogsAndContainerScan':
+        if pipeline:
+            raise RuntimeError('Polling must be the sole pipeline bronze listener; reconcile competing Event Grid subscriptions before switching')
+        print('Polling blob trigger selected; no Event Grid webhook is created; continuing to evaluation', flush=True)
+    elif existing:
+        if len(pipeline) != 1 or pipeline[0][1] != 'app':
+            raise RuntimeError('Existing Event Grid pipeline destination or duplicate differs; reconcile it before deployment')
+        if existing.get('properties', existing).get('provisioningState') != 'Succeeded':
             raise RuntimeError('Existing Event Grid subscription is not Succeeded; reconcile it before retrying')
         print('Event Grid subscription already exists; continuing to evaluation', flush=True)
     else:
-        if subscriptions:
-            raise RuntimeError('Other subscriptions exist on this topic; set BRONZE_EVENT_SUBSCRIPTION_NAME after reconciling them')
+        if pipeline:
+            raise RuntimeError('Another pipeline Event Grid listener exists; reconcile it and set BRONZE_EVENT_SUBSCRIPTION_NAME before deployment')
         key = azure(command, values, ['functionapp', 'keys', 'list', '-g', group, '-n', app,
                                       '--query', 'systemKeys.blobs_extension'], secret=True)
         if not key:
@@ -126,11 +189,17 @@ def deploy(command, values, evaluate=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('provision', 'deploy'))
+    parser.add_argument('phase', choices=('preprovision', 'provision', 'predeploy', 'deploy'))
     parser.add_argument('--timeout-seconds', type=int, default=1800)
     args = parser.parse_args()
     command = Commands(args.timeout_seconds)
-    values = environment(command)
+    values = environment(command, require_outputs=args.phase != 'preprovision')
+    if args.phase == 'preprovision':
+        print('Configured blob trigger source: ' + blob_trigger_source(values), flush=True)
+        return 0
+    if args.phase == 'predeploy':
+        check_ingestion(command, values)
+        return 0
     return (provision if args.phase == 'provision' else deploy)(command, values)
 
 

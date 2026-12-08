@@ -110,7 +110,7 @@ def run_locked(args):
             if record['id'] not in report['approvals'] and record['status'] != 'awaiting_review':
                 raise RuntimeError('Unsubmitted approval is no longer awaiting review')
             journal.approve(client, record)
-            # A 503 may mean the acknowledgement was delayed. Poll state, never resend.
+            # Pending 202 (or legacy 503) is not completion. Poll state, never resend.
 
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             futures = [pool.submit(approve, record) for record in records]

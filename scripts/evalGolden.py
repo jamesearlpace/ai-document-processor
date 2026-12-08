@@ -28,12 +28,15 @@ def cli_json(arguments):
 def live_build(args):
     values = cli_json(['functionapp', 'config', 'appsettings', 'list', '--name', args.app,
                       '--resource-group', args.resource_group, '--subscription', args.subscription,
-                      '--query', "[?name=='BUILD_COMMIT' || name=='OPENAI_MODEL'].{name:name,value:value}"])
+                      '--query', "[?name=='BUILD_COMMIT' || name=='OPENAI_MODEL' || name=='APP_CONFIGURATION_URI'].{name:name,value:value}"])
     settings = {item['name']: item['value'] for item in values}
     if not settings.get('BUILD_COMMIT'):
         raise ValueError('The live app has no BUILD_COMMIT; set it when deploying')
+    if not settings.get('OPENAI_MODEL') and settings.get('APP_CONFIGURATION_URI'):
+        settings['OPENAI_MODEL'] = cli_json(['appconfig', 'kv', 'show', '--endpoint', settings['APP_CONFIGURATION_URI'],
+            '--auth-mode', 'login', '--subscription', args.subscription, '--key', 'OPENAI_MODEL', '--query', 'value'])
     if not settings.get('OPENAI_MODEL'):
-        raise ValueError('The live app has no OPENAI_MODEL; record the deployment name explicitly')
+        raise ValueError('The live app/configuration has no OPENAI_MODEL; record the deployment name explicitly')
     return settings
 
 
@@ -42,9 +45,9 @@ def make_credential(args):
     account = cli_json(['account', 'show', '--query', '{id:id,tenantId:tenantId}'])
     if account['id'] != args.subscription or account['tenantId'] != args.tenant:
         raise ValueError('Active Azure CLI tenant/subscription differs from the requested environment')
-    # The baseline azure-identity version has no subscription constructor argument.
-    # Check the selected CLI subscription above, and bind token requests to this tenant.
-    return AzureCliCredential(tenant_id=args.tenant, process_timeout=90)
+    # Bind every token request to the checked subscription. Managed-identity CLI
+    # sessions do not support get-access-token --tenant; this SDK pin supports --subscription.
+    return AzureCliCredential(subscription=args.subscription, process_timeout=90)
 
 
 def save_report(path, report):
@@ -52,6 +55,19 @@ def save_report(path, report):
     temporary = path.with_suffix(path.suffix + '.tmp')
     temporary.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     temporary.replace(path)
+
+
+def golden_documents(args):
+    """Select a named subset without copying or changing the golden set."""
+    documents = [path for path in sorted(args.golden.iterdir())
+                 if path.is_file() and path.suffix.lower() in ('.pdf', '.png', '.jpg', '.jpeg', '.docx')]
+    selected = getattr(args, 'documents', None)
+    if selected is not None:
+        unknown = set(selected) - {path.name for path in documents}
+        if unknown or not selected:
+            raise ValueError('Evaluation subset is empty or names unknown documents')
+        documents = [path for path in documents if path.name in selected]
+    return documents
 
 
 def run_eval(args):
@@ -80,9 +96,7 @@ def run_eval(args):
     hard_cases = args.golden / 'hard-cases.json'
     report['hard_cases'] = json.loads(hard_cases.read_text(encoding='utf-8')) if hard_cases.exists() else []
     expected, inputs, candidates, cleanup = {}, {}, {}, []
-    for document in sorted(args.golden.glob('*')):
-        if document.suffix.lower() not in ('.pdf', '.png', '.jpg', '.jpeg', '.docx'):
-            continue
+    for document in golden_documents(args):
         answer = document.with_suffix('.expected.json')
         if not answer.exists():
             report['skipped'].append(str(document))
@@ -94,7 +108,7 @@ def run_eval(args):
                                      Path(unique_name).stem + '-output.json']
     if not expected:
         raise ValueError('No golden documents with expected answers')
-    prompt = storage.get_blob_client('prompts', 'prompts.yaml').download_blob().readall()
+    prompt = storage.get_blob_client('prompts', getattr(args, 'live_prompt_name', 'prompts.yaml')).download_blob().readall()
     report['prompt_sha256'] = hashlib.sha256(prompt).hexdigest()
     timeout = args.timeout_seconds if args.timeout_seconds is not None else config.get('timeout_minutes', 15) * 60
     deadline = time.monotonic() + timeout

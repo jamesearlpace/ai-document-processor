@@ -12,6 +12,14 @@ OPENAI_MODEL = config.get_value("OPENAI_MODEL")
 OPENAI_API_VERSION = config.get_value("OPENAI_API_VERSION")
 
 
+def _save_chat_history(pipeline_id, role, content, usage=None):
+    try:
+        save_chat_message(pipeline_id, role, content, usage)
+    except Exception:
+        # Conversation history is diagnostic, not the review system of record.
+        logging.warning("Chat history write failed for case %s (role %s)", pipeline_id, role)
+
+
 def run_prompt(pipeline_id, system_prompt, user_prompt, base64_images=None, response_schema=None):
     token_provider = get_bearer_token_provider(  
         config.credential,  
@@ -31,8 +39,8 @@ def run_prompt(pipeline_id, system_prompt, user_prompt, base64_images=None, resp
     if content_logging_enabled():
         logging.info(f"System Prompt: {system_prompt}")
 
-    save_chat_message(pipeline_id, "system", system_prompt)
-    save_chat_message(pipeline_id, "user", user_prompt)
+    _save_chat_history(pipeline_id, "system", system_prompt)
+    _save_chat_history(pipeline_id, "user", user_prompt)
 
     content = user_prompt
     if base64_images:
@@ -61,7 +69,7 @@ def run_prompt(pipeline_id, system_prompt, user_prompt, base64_images=None, resp
         }
 
         # 2) log the assistant’s response + usage
-        save_chat_message(pipeline_id, "assistant", assistant_msg, usage)
+        _save_chat_history(pipeline_id, "assistant", assistant_msg, usage)
         return assistant_msg
     
     except Exception as e:

@@ -2,6 +2,70 @@
 
 ## Unreleased pipeline fixes
 
+Telemetry queries distinguish redacted payload metadata from content, use HTTP
+status for rate errors, and inspect actual Durable scheduling/failure fields.
+Scheduler runtime hub settings use canonical lowercase names while retaining
+existing ARM hub names and role scopes.
+
+Chat history lazily reuses one Cosmos client per worker, including concurrent first
+use. All three model chat-history writes are best effort, with content-free case
+warnings. Failed diagnostic writes no longer discard a model result or cause its
+retry; approval and case-record writes remain mandatory.
+
+Submitted review commands return 202 with a command ID and explicit recorded or
+pending confirmation. Pending means accepted for processing, not a committed
+decision. The page and operator tools reconcile with GETs instead of repeating
+the command; pending duplicates can share the same receipt before persistence.
+
+Private App Configuration runtime access uses the shared App Configuration Data
+Reader role definition, correcting an unrelated Key Vault role ID.
+
+The unattended VM bootstrap no longer depends on GitHub Desktop, WSL updates or
+interactive editor extensions. Those optional tools can be installed by the VM user.
+Transient Chocolatey HTTP 503 responses receive bounded retries, and required
+commands are verified before checkout/authentication.
+Bootstrap and private handoff select an existing exact azd environment, avoiding
+reinitialization failures during recovery.
+Ingestion checks declare their hook shells explicitly for the pinned azd version.
+Postdeploy hooks bind to the console so normal successful azd deployments display
+evaluation scores, while child commands remain noninteractive and bounded.
+Deployment hooks preserve unrelated Event Grid subscriptions, including security
+listeners, while detecting competing pipeline destinations even under other names.
+New private VMs use an explicit ARM-first handoff before running the normal hooks
+and deployment. Their deployment and Blob roles are scoped to the app and data
+account. CLI SDK credentials bind to the checked subscription so managed-identity
+sessions work without an unsupported token tenant argument.
+
+Private Dedicated deployments can select the existing polling blob trigger source.
+Public/Flex deployments retain Event Grid. Unsupported private Flex combinations
+fail explicitly; polling hooks still run evaluation and refuse competing listeners.
+The private guide records a 200-upload polling measurement (creation latency up to
+5 minutes 14 seconds) and the implementation needed for a private queue alternative.
+Alternate app/plan names preserve existing resources and use separate host/hub IDs.
+An explicit coexistence setting preserves the original Flex subnet delegation;
+the alternate Dedicated app uses the existing integration subnet and its own PE.
+Private App Configuration uses the same generated settings through a VNet seeding
+hook, with scoped identity checks, bounded role retries and verified writes.
+The storage key-access opt-in now reaches both accounts; its default stays false.
+
+An explicit tune command evaluates the current prompt on deterministic tune and
+holdout splits, tries at most three system-prompt revisions, and writes a local
+proposal only when holdout gain and field-regression guards pass. It refuses small
+sets, declines good or overfit candidates, reports estimated calls, and preserves
+the live prompt, schema, rules and model. Live accuracy checks remain required.
+
+An optional Durable Task Scheduler backend provisions a task hub, managed identity
+access, host overrides and isolated-network private endpoints. Azure Storage stays
+the default. Existing instances must be drained before changing backends. Cloud
+smoke checks and dashboard verification remain required before adopting the option.
+
+The isolated App Configuration store and AI Foundry account disable public access.
+The AI Foundry account does so independently
+of its separately deployed private endpoint. A thin local wrapper retains the same
+pinned account module, account/project naming and model defaults. Model deployment
+capacity is configurable with its existing default of 100. Test VM Reader role
+assignment names now include the principal ID so identity recreation is supported.
+
 App Configuration connection strings are no longer logged by the configuration
 fallback. The original leak required that fallback path; standard deployments
 that successfully use the endpoint and managed identity did not log the string.
@@ -15,8 +79,8 @@ principal or managed identity. User deployments retain their existing default.
 
 The load tool can continue its existing 3,000-document journal after interruption.
 It verifies original input bytes and ETags, retains complete API receipts, and
-does not resend an ambiguous approval. HTTP 503 responses and unknown outcomes
-are separate counts. Record-write failure counts require complete Durable history
+does not resend an ambiguous approval. Pending 202, legacy HTTP 503 and unknown
+outcomes are separate counts. Record-write failure counts require complete Durable history
 reconciliation; review-API coverage alone cannot establish them.
 
 The optional private-network VM bootstraps from an explicit repository and
@@ -44,7 +108,7 @@ verified end to end. A revoked test sign-in prevented further cloud validation.
 The load run, second hosting plan and isolated-network exercises remain unrun.
 Do not treat this preview tag as a production readiness claim.
 
-Durable Task Scheduler and automated prompt tuning are excluded until their
-required live checks can be completed. The default Durable backend remains Azure
-Storage. Existing cases must be drained before changing replay-sensitive workflow
-code or a state backend.
+This preview tag excluded Durable Task Scheduler and prompt tuning. Their later
+optional implementations are described under Unreleased above. The default Durable
+backend remains Azure Storage. Existing cases must be drained before changing
+replay-sensitive workflow code or a state backend.

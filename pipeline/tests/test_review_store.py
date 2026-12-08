@@ -1,8 +1,20 @@
 import base64
 from types import SimpleNamespace
+import pytest
 from azure.core import MatchConditions
 from azure.cosmos import exceptions
 from pipelineUtils import review_store as store
+
+
+def test_review_system_of_record_write_failure_remains_mandatory(monkeypatch):
+    failure = RuntimeError('Review write failed')
+    def create(**kwargs):
+        raise failure
+    monkeypatch.setattr(store, 'read_record', lambda _: None)
+    monkeypatch.setattr(store, 'container', lambda: SimpleNamespace(create_item=create))
+    with pytest.raises(RuntimeError) as caught:
+        store.write_record({'id': 'case', 'revision': 1})
+    assert caught.value is failure
 
 
 def test_write_replay_does_not_overwrite_newer_revision(monkeypatch):

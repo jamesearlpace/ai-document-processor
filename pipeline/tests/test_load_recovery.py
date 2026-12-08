@@ -110,7 +110,7 @@ def test_replaced_or_missing_inputs_refuse_continuation(journal, change):
     assert blob.uploads == 1
 
 
-@pytest.mark.parametrize('status', [202, 503, 'lost-reply'])
+@pytest.mark.parametrize('status', [202, 'pending-202', 503, 'lost-reply'])
 def test_approval_never_repeats_an_ambiguous_or_acknowledged_post(journal, status):
     name, blob = journal.report['names'][0], Blob()
     journal.upload(storage(blob), 1, name)
@@ -120,7 +120,9 @@ def test_approval_never_repeats_an_ambiguous_or_acknowledged_post(journal, statu
         calls.append(args)
         if status == 'lost-reply':
             raise TimeoutError('approval reply lost')
-        return SimpleNamespace(status_code=status, text=json.dumps({'command_id': 'receipt'}))
+        return SimpleNamespace(status_code=202 if status == 'pending-202' else status,
+            text=json.dumps({'command_id': 'receipt', 'accepted': True,
+                             'confirmation': 'pending' if status == 'pending-202' else 'recorded'}))
     client = SimpleNamespace(request=request)
     record = {'id': identifier, 'document_name': name}
     if status == 'lost-reply':
@@ -131,7 +133,8 @@ def test_approval_never_repeats_an_ambiguous_or_acknowledged_post(journal, statu
     restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
     restored.approve(client, record)
     assert len(calls) == 1
-    assert restored.approval_counts() == {'http_503_responses': int(status == 503),
+    assert restored.approval_counts() == {'pending_confirmation_responses': int(status == 'pending-202'),
+                                         'http_503_responses': int(status == 503),
                                          'http_response_unknown': int(status == 'lost-reply')}
     with pytest.raises(ValueError, match='outside reserved'):
         restored.approve(client, {'id': 'protected-owner-case', 'document_name': 'owner-do-not-touch.pdf'})

@@ -38,9 +38,13 @@ For a live evaluation, sign in to the intended tenant with Azure CLI and set
 `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_STORAGE_ACCOUNT`,
 `AZURE_RESOURCE_GROUP` and `PROCESSING_FUNCTION_APP_NAME`. The CLI user needs
 Storage Blob Data Contributor on the test account and access to read app settings.
-Local scripts use only `AzureCliCredential`, with an explicit tenant and subscription.
-Set `BUILD_COMMIT` and `OPENAI_MODEL` on the function app at deployment; the eval
-reads these from Azure rather than inferring the running commit from the checkout.
+It also needs App Configuration Data Reader when the model name is stored there.
+Local scripts use only `AzureCliCredential`, check the explicit tenant/subscription,
+and bind token requests to that subscription. This also supports managed-identity
+CLI sessions, whose token command does not accept an explicit tenant argument.
+Set `BUILD_COMMIT` on the function app at deployment; the eval reads it from Azure.
+The model name comes from `OPENAI_MODEL` on the app, or its live App Configuration
+key when no app override is set. Evaluation never infers either value from the checkout.
 
 ```sh
 python scripts/evalGolden.py --report eval-reports/current.json
@@ -90,6 +94,12 @@ defaults to 1800 and cannot exceed 3600. Use your environment's approved identit
 wrapper when invoking hooks or SDK scripts. A function key or token stays in an
 environment variable; do not put it in a command line or URL.
 
+The postdeploy hook uses azd's `interactive: true` console binding on Windows and
+POSIX so a successful normal `azd deploy --no-prompt` displays the evaluation
+report. The hook itself never prompts: its subprocess input remains closed,
+timeouts and secret redaction remain active, and evaluation failures still stop
+deployment. See the [azd hook schema](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/azd-schema#hook-definition).
+
 New data storage accounts receive a lifecycle policy deleting base blobs under
 `bronze/_eval/`, `silver/_eval/`, `gold/_eval/` and `prompts/_eval/` after seven days
 without modification. For a reused account, merge these prefixes into its existing
@@ -97,6 +107,10 @@ policy deliberately; the template does not replace a reused account's policy.
 This is a fallback for interrupted checks, not proof of immediate cleanup.
 
 ## Export reviewed examples
+
+For an explicit prompt improvement run, see [Tune a system prompt](tuningDecision.md).
+It uses this same pipeline evaluation, reserves an unseen holdout, and writes only
+a local proposal and report. It never applies a prompt during deployment.
 
 Set `REVIEW_URL` to the function's `/api` URL and exactly one of `FUNCTION_KEY` or
 `REVIEW_ACCESS_TOKEN`. The CLI identity must have blob read permission in the

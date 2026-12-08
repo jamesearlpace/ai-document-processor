@@ -1,16 +1,24 @@
 import json
+from pathlib import Path
+import re
 from types import SimpleNamespace
 import pytest
 from deployHooks import Commands, deploy, provision
 from exportReviewedCases import export
 from reviewTestSupport import coverage
 from reviewLoadTest import validate_rules
+from pipelineUtils.blob_trigger import blob_trigger_source
 
 
 class HookCommands:
-    def __init__(self, existing=True, succeeded=True):
+    def __init__(self, existing=True, succeeded=True, source='EventGrid', plan='Dedicated', isolated=False):
         self.calls = []
         self.existing, self.succeeded = existing, succeeded
+        self.subscriptions = [{'name': 'bronze-blob-trigger', 'provisioningState': 'Succeeded' if succeeded else 'Failed',
+            'destination': {'endpointType': 'WebHook', 'endpointBaseUrl':
+                            'https://synthetic-app.azurewebsites.net/runtime/webhooks/blobs'}}] if existing else []
+        self.ingestion = {'BLOB_TRIGGER_SOURCE': source, 'FUNCTION_APP_HOST_PLAN': plan,
+                          'AZURE_NETWORK_ISOLATION': str(isolated).lower()}
 
     def run(self, words, secret=False):
         self.calls.append((words, secret))
@@ -20,10 +28,11 @@ class HookCommands:
             return ''
         assert '--subscription' in words
         if words[1:4] == ['functionapp', 'config', 'appsettings']:
+            if words[4] == 'list' and 'BLOB_TRIGGER_SOURCE' in words[words.index('--query') + 1]:
+                return json.dumps([{'name': key, 'value': value} for key, value in self.ingestion.items()])
             return json.dumps('a' * 40) if words[4] == 'list' else '{}'
         if words[1:5] == ['eventgrid', 'system-topic', 'event-subscription', 'list']:
-            return json.dumps([{'name': 'bronze-blob-trigger', 'provisioningState':
-                               'Succeeded' if self.succeeded else 'Failed'}] if self.existing else [])
+            return json.dumps(self.subscriptions)
         if words[1:4] == ['functionapp', 'keys', 'list']:
             assert secret
             return json.dumps('synthetic-secret')
@@ -37,6 +46,13 @@ class HookCommands:
 VALUES = {'AZURE_SUBSCRIPTION_ID': 'synthetic-subscription', 'PROCESSING_FUNCTION_APP_NAME': 'synthetic-app',
           'AZURE_RESOURCE_GROUP': 'synthetic-group', 'BRONZE_SYSTEM_TOPIC_NAME': 'synthetic-topic',
           'AZURE_STORAGE_ACCOUNT': 'syntheticstorage', 'EVAL_ON_DEPLOY': 'true'}
+
+
+def test_azd_parameter_names_are_declared_in_the_template():
+    root = Path(__file__).resolve().parents[2]
+    declared = set(re.findall(r'^param\s+(\w+)\s', (root / 'infra/main.bicep').read_text(), re.MULTILINE))
+    supplied = set(json.loads((root / 'infra/main.parameters.json').read_text())['parameters'])
+    assert supplied <= declared, 'Undeclared ARM parameters: ' + str(sorted(supplied - declared))
 
 
 @pytest.mark.parametrize('exit_code', [0, 1, 2])
@@ -56,6 +72,105 @@ def test_failed_existing_subscription_stops_without_recreating_or_evaluating():
     assert not any('create' in words for words, _ in command.calls)
 
 
+@pytest.mark.parametrize('exit_code', [0, 1, 2])
+def test_private_polling_deploy_still_stamps_and_runs_eval_without_a_webhook(exit_code):
+    command = HookCommands(existing=False, source='LogsAndContainerScan', isolated=True)
+    assert deploy(command, VALUES, lambda _: exit_code) == exit_code
+    assert any('BUILD_COMMIT=' + 'a' * 40 in words for words, _ in command.calls)
+    assert not any('keys' in words or 'create' in words for words, _ in command.calls)
+
+
+def test_polling_refuses_a_competing_eventgrid_listener():
+    command = HookCommands(source='LogsAndContainerScan', isolated=True)
+    with pytest.raises(RuntimeError, match='sole pipeline bronze listener'):
+        deploy(command, VALUES, lambda _: pytest.fail('must reconcile old listener first'))
+    assert not any('delete' in words for words, _ in command.calls)
+
+
+SECURITY_DESTINATION = {'endpointType': 'WebHook', 'endpointBaseUrl':
+                        'https://synthetic.storageav.azure.com:5142/EventCapture/synthetic'}
+
+
+@pytest.mark.parametrize('source,existing,creates', [('EventGrid', False, 1), ('EventGrid', True, 0), ('LogsAndContainerScan', False, 0)])
+@pytest.mark.parametrize('arm_shape', [False, True])
+def test_unrelated_security_subscription_coexists_without_mutation(source, existing, creates, arm_shape):
+    command = HookCommands(existing=existing, source=source, isolated=source == 'LogsAndContainerScan')
+    properties = {'provisioningState': 'Succeeded', 'destination':
+                  {'endpointType': 'WebHook', 'properties': {'endpointBaseUrl': SECURITY_DESTINATION['endpointBaseUrl']}} if arm_shape else SECURITY_DESTINATION}
+    subscription = {'name': 'StorageAntimalwareSubscription', **({'properties': properties} if arm_shape else properties)}
+    command.subscriptions.append(subscription)
+    assert deploy(command, VALUES, lambda _: 7) == 7
+    assert command.subscriptions[-1] == subscription
+    assert sum('create' in words for words, _ in command.calls) == creates
+    assert not any('delete' in words or 'update' in words for words, _ in command.calls)
+
+
+APP_FUNCTION_ID = ('/subscriptions/synthetic-subscription/resourceGroups/synthetic-group/'
+                   'providers/Microsoft.Web/sites/synthetic-app/functions/start_orchestrator_on_blob')
+
+
+@pytest.mark.parametrize('properties', [
+    {'destination': {'endpointType': 'WebHook', 'endpointBaseUrl': 'https://synthetic-app.azurewebsites.net/runtime/webhooks/blobs'}},
+    {'destination': {'endpointType': 'WebHook', 'properties': {'endpointUrl':
+        'https://SYNTHETIC-APP.azurewebsites.net:443/runtime/webhooks/blobs?functionName=Host.Functions.start_orchestrator_on_blob&code=SECRET'}}},
+    {'destination': {'endpointType': 'AzureFunction', 'resourceId': APP_FUNCTION_ID.upper()}},
+    {'deliveryWithResourceIdentity': {'destination': {'endpointType': 'AzureFunction', 'properties': {'resourceId': APP_FUNCTION_ID}}}},
+    {'destination': {'endpointType': 'WebHook', 'endpointBaseUrl': 'https://old-app.azurewebsites.net/runtime/webhooks/blobs'}},
+    {'destination': {'endpointType': 'WebHook', 'endpointUrl': 'https://synthetic-app.azurewebsites.net/api/other?code=SECRET'}},
+])
+@pytest.mark.parametrize('source', ['EventGrid', 'LogsAndContainerScan'])
+def test_unexpected_subscription_name_cannot_hide_pipeline_destination(properties, source, capsys):
+    command = HookCommands(existing=False, source=source, isolated=source == 'LogsAndContainerScan')
+    command.subscriptions = [{'name': 'StorageAntimalwareSubscription', 'properties': {'provisioningState': 'Succeeded', **properties}}]
+    with pytest.raises(RuntimeError, match='reconcile') as failure:
+        deploy(command, VALUES, lambda _: pytest.fail('must reconcile pipeline listener'))
+    assert 'SECRET' not in str(failure.value) + capsys.readouterr().out
+    assert not any('keys' in words or 'create' in words or 'delete' in words for words, _ in command.calls)
+
+
+def test_existing_owned_subscription_does_not_hide_second_pipeline_listener():
+    command = HookCommands()
+    command.subscriptions.append({**command.subscriptions[0], 'name': 'second-pipeline'})
+    with pytest.raises(RuntimeError, match='duplicate'):
+        deploy(command, VALUES, lambda _: pytest.fail('duplicate must not pass'))
+
+
+def test_owned_subscription_name_must_point_to_the_expected_app():
+    command = HookCommands()
+    command.subscriptions[0]['destination'] = SECURITY_DESTINATION
+    with pytest.raises(RuntimeError, match='destination'):
+        deploy(command, VALUES, lambda _: pytest.fail('a matching name is insufficient'))
+    assert not any('create' in words or 'delete' in words for words, _ in command.calls)
+
+
+def test_missing_webhook_destination_cannot_be_assumed_unrelated():
+    command = HookCommands(existing=False)
+    command.subscriptions = [{'name': 'unknown', 'destination': {'endpointType': 'WebHook'}}]
+    with pytest.raises(ValueError, match='destination details are missing'):
+        deploy(command, VALUES, lambda _: pytest.fail('unverifiable destination'))
+
+
+@pytest.mark.parametrize('settings', [
+    {'BLOB_TRIGGER_SOURCE': 'typo'},
+    {'BLOB_TRIGGER_SOURCE': 'LogsAndContainerScan', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'},
+    {'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'},
+    {'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'Dedicated'},
+    {'PRESERVE_FLEX_INTEGRATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'Dedicated'},
+    {'PRESERVE_FLEX_INTEGRATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption',
+     'HOSTING_PLAN_NAME_OVERRIDE': 'alternate', 'PROCESSING_FUNCTION_APP_NAME_OVERRIDE': 'alternate'},
+])
+def test_unsupported_ingestion_fails_clearly(settings):
+    with pytest.raises(ValueError):
+        blob_trigger_source(settings)
+
+
+def test_private_flex_deploy_refuses_before_stamping_or_webhook_creation():
+    command = HookCommands(plan='FlexConsumption', isolated=True)
+    with pytest.raises(ValueError, match='Private automatic blob ingestion requires'):
+        deploy(command, VALUES, lambda _: pytest.fail('unsupported configuration'))
+    assert not any('set' in words or 'create' in words for words, _ in command.calls)
+
+
 def test_provision_preserves_existing_prompts():
     command = HookCommands()
     assert provision(command, VALUES) == 0
@@ -70,6 +185,18 @@ def test_secret_subprocess_timeout_does_not_print_arguments(monkeypatch):
     with pytest.raises(TimeoutError) as error:
         Commands(10).run(['az', '--endpoint', 'https://synthetic.invalid/?code=SECRET'], secret=True)
     assert 'SECRET' not in str(error.value)
+
+
+def test_console_bound_hook_commands_keep_stdin_closed_and_secrets_captured(capsys):
+    import sys
+    command = Commands(10)
+    assert command.run([sys.executable, '-c',
+        "import sys; print('closed' if sys.stdin.read() == '' else 'open')"]).strip() == 'closed'
+    with pytest.raises(RuntimeError) as error:
+        command.run([sys.executable, '-c',
+            "import sys; print('SECRET'); print('SECRET', file=sys.stderr); sys.exit(1)"], secret=True)
+    captured = capsys.readouterr()
+    assert 'SECRET' not in str(error.value) + captured.out + captured.err
 
 
 def test_load_coverage_reports_missing_and_duplicate_documents():
