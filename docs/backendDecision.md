@@ -5,6 +5,14 @@ to provision the optional managed scheduler and its `documentprocessor` task hub
 It uses the Function app's existing user-assigned identity, with Durable Task Data
 Contributor scoped to that hub. No engine or orchestrator changes are required.
 
+An alternate app uses its generated hub name. The scheduler module emits the same
+lowercase name in `DURABLE_TASK_HUB_NAME`, the host hub setting, `TASKHUB_NAME` and
+the managed-identity connection string. This avoids the observed scheduler data-plane
+`InvalidArgument` error for a mixed-case generated name. The ARM hub resource name
+and its role-assignment scope retain their existing casing; no hub/state migration
+is performed. The default `documentprocessor` and Azure Storage hub names are
+unchanged. Names must also meet the [Functions task-hub limits](https://learn.microsoft.com/en-us/azure/durable-task/common/durable-task-hubs#task-hub-names).
+
 Drain existing orchestrations before switching in either direction. State does not
 migrate, and there is no automatic fallback. Use a separate test environment first.
 

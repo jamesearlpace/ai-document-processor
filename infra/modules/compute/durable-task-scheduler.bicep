@@ -7,6 +7,8 @@ param sku string = 'Consumption'
 @minValue(1)
 @maxValue(3)
 param capacity int = 1
+@minLength(3)
+@maxLength(45)
 param taskHubName string = 'documentprocessor'
 param principalId string
 param clientId string
@@ -15,6 +17,10 @@ param subnetId string = ''
 param virtualNetworkId string = ''
 @minLength(1)
 param privateDnsZones array = ['privatelink.durabletask.io']
+
+// The scheduler data plane requires canonical casing. Keep the ARM name and
+// role-assignment scope stable for existing hubs created with mixed case.
+var runtimeTaskHubName = toLower(taskHubName)
 
 resource scheduler 'Microsoft.DurableTask/schedulers@2026-02-01' = {
   name: name
@@ -75,12 +81,12 @@ module privateEndpoint '../network/private-endpoint.bicep' = if (networkIsolatio
 
 output id string = scheduler.id
 output endpoint string = scheduler.properties.endpoint
-output taskHubName string = taskHub.name
+output taskHubName string = runtimeTaskHubName
 output appSettings object = {
   AzureFunctionsJobHost__extensionBundle__version: '[4.32.0, 5.0.0)'
-  AzureFunctionsJobHost__extensions__durableTask__hubName: taskHub.name
+  AzureFunctionsJobHost__extensions__durableTask__hubName: runtimeTaskHubName
   AzureFunctionsJobHost__extensions__durableTask__storageProvider__type: 'azureManaged'
   AzureFunctionsJobHost__extensions__durableTask__storageProvider__connectionStringName: 'DURABLE_TASK_SCHEDULER_CONNECTION_STRING'
-  DURABLE_TASK_SCHEDULER_CONNECTION_STRING: 'Endpoint=${scheduler.properties.endpoint};TaskHub=${taskHub.name};Authentication=ManagedIdentity;ClientID=${clientId}'
-  TASKHUB_NAME: taskHub.name
+  DURABLE_TASK_SCHEDULER_CONNECTION_STRING: 'Endpoint=${scheduler.properties.endpoint};TaskHub=${runtimeTaskHubName};Authentication=ManagedIdentity;ClientID=${clientId}'
+  TASKHUB_NAME: runtimeTaskHubName
 }

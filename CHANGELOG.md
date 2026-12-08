@@ -2,6 +2,11 @@
 
 ## Unreleased pipeline fixes
 
+Telemetry queries distinguish redacted payload metadata from content, use HTTP
+status for rate errors, and inspect actual Durable scheduling/failure fields.
+Scheduler runtime hub settings use canonical lowercase names while retaining
+existing ARM hub names and role scopes.
+
 Chat history lazily reuses one Cosmos client per worker, including concurrent first
 use. Initialization and history-write failures still propagate to the activity.
 
