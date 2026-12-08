@@ -2,6 +2,9 @@
 
 ## Unreleased pipeline fixes
 
+Chat history lazily reuses one Cosmos client per worker, including concurrent first
+use. Initialization and history-write failures still propagate to the activity.
+
 Private App Configuration runtime access uses the shared App Configuration Data
 Reader role definition, correcting an unrelated Key Vault role ID.
 
