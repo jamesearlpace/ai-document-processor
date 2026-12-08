@@ -36,9 +36,18 @@ def run(args):
     def post(route, body, expected):
         response = effect(route, lambda: api.request('POST', 'reviews/' + args.case + '/' + route, body))
         report['commands'][-1]['http_status'] = response.status_code
+        report['commands'][-1]['response_body'] = response.text
         save(args.report, report)
         if response.status_code != expected:
             raise RuntimeError(f'{route} returned {response.status_code}, expected {expected}; reconcile before retry')
+        if response.status_code == 202 and response.json().get('confirmation') == 'pending':
+            receipt = response.json()
+            report['commands'][-1]['state'] = 'accepted_pending_confirmation'
+            save(args.report, report)
+            print('Command accepted for processing; reading the case for confirmation. No POST retry.', flush=True)
+            api.wait_for_command(args.case, receipt['command_id'])
+            report['commands'][-1]['state'] = 'confirmation_observed'
+            save(args.report, report)
 
     try:
         report['build_commit'] = azure(command, values, ['functionapp', 'config', 'appsettings', 'list',

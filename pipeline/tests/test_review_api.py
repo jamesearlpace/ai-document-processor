@@ -45,9 +45,107 @@ def test_sequential_duplicate_decision_returns_409(api, monkeypatch):
     # Exercise the endpoint body with a fake rich client. The Functions binding
     # wrapper constructs that client from its JSON trigger input in Azure.
     endpoint = api.command.build().get_user_function().__wrapped__
-    assert asyncio.run(endpoint(request(), client)).status_code == 202
+    first = asyncio.run(endpoint(request(), client))
+    assert first.status_code == 202
+    assert json.loads(first.get_body())['confirmation'] == 'recorded'
+    assert json.loads(first.get_body())['accepted'] is True
     assert asyncio.run(endpoint(request(), client)).status_code == 409
     assert len(client.events) == 1
+
+
+class DelayedClient(Client):
+    async def raise_event(self, identifier, name, payload):
+        self.events.append((name, payload))
+
+
+def fast_confirmation_clock(api, monkeypatch):
+    clock = SimpleNamespace(now=0)
+    clock.time = lambda: clock.now
+    async def sleep(_):
+        clock.now += 16
+        await asyncio.sleep(0)
+    monkeypatch.setattr(api, 'asyncio', SimpleNamespace(to_thread=asyncio.to_thread, wait_for=asyncio.wait_for,
+        TimeoutError=asyncio.TimeoutError, sleep=sleep, get_running_loop=lambda: clock))
+
+
+@pytest.mark.parametrize('action,body,status', [
+    ('decision', {'decision': 'approve', 'actor': 'one'}, 'awaiting_review'),
+    ('retry', {'actor': 'one'}, 'needs_attention'),
+    ('cancel', {'actor': 'one'}, 'awaiting_review'),
+])
+def test_submitted_command_returns_pending_receipt_when_confirmation_expires(api, monkeypatch, action, body, status):
+    record = {'id': 'case', 'status': status, 'revision': 1, 'history': [], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda _: record)
+    fast_confirmation_clock(api, monkeypatch)
+    client = DelayedClient(record)
+    result = asyncio.run(api.command.build().get_user_function().__wrapped__(request(action, body), client))
+    receipt = json.loads(result.get_body())
+    assert result.status_code == 202 and receipt['accepted'] is True
+    assert receipt['confirmation'] == 'pending'
+    assert receipt['command_id'] == client.events[0][1]['command_id']
+    assert 'status' not in receipt and record['status'] == status and record['history'] == []
+    assert len(client.events) == 1
+
+
+def test_concurrent_pending_duplicates_keep_the_same_command_id(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': [], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda _: record)
+    fast_confirmation_clock(api, monkeypatch)
+    client = DelayedClient(record)
+    endpoint = api.command.build().get_user_function().__wrapped__
+    async def submit():
+        return await asyncio.gather(endpoint(request(), client), endpoint(request(), client))
+    results = asyncio.run(submit())
+    receipts = [json.loads(result.get_body()) for result in results]
+    assert all(result.status_code == 202 for result in results)
+    assert all(receipt['confirmation'] == 'pending' for receipt in receipts)
+    assert len({receipt['command_id'] for receipt in receipts}) == 1
+    assert len(client.events) == 2 and len({event[1]['command_id'] for event in client.events}) == 1
+    assert record['approvals'] == [] and record['history'] == []
+
+
+def test_failed_event_submission_is_not_accepted(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': [], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda _: record)
+    class RefusingClient(Client):
+        async def raise_event(self, *args):
+            raise RuntimeError('submission failed')
+    result = asyncio.run(api.command.build().get_user_function().__wrapped__(request(), RefusingClient(record)))
+    assert result.status_code == 409
+    assert 'accepted' not in json.loads(result.get_body())
+
+
+def test_confirmation_read_error_keeps_accepted_receipt_without_logging_content(api, monkeypatch, caplog):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': [], 'approvals': []}
+    client = DelayedClient(record)
+    def read(_):
+        if client.events:
+            raise RuntimeError('ZEBRA-content-or-credential')
+        return record
+    monkeypatch.setattr(api.review_store, 'read_record', read)
+    result = asyncio.run(api.command.build().get_user_function().__wrapped__(request(), client))
+    receipt = json.loads(result.get_body())
+    assert result.status_code == 202 and receipt['confirmation'] == 'pending'
+    assert receipt['command_id'] == client.events[0][1]['command_id']
+    assert 'case' in caplog.text and receipt['command_id'] in caplog.text
+    assert 'ZEBRA' not in caplog.text and all(not record.exc_info for record in caplog.records)
+
+
+def test_slow_confirmation_read_is_bounded_after_submission(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': [], 'approvals': []}
+    client, timeouts = DelayedClient(record), []
+    async def to_thread(fn, identifier):
+        if client.events:
+            await asyncio.Event().wait()
+        return record
+    async def bounded_read(awaitable, timeout):
+        timeouts.append(timeout)
+        return await asyncio.wait_for(awaitable, timeout=.01)
+    monkeypatch.setattr(api, 'asyncio', SimpleNamespace(to_thread=to_thread, wait_for=bounded_read,
+        TimeoutError=asyncio.TimeoutError, sleep=asyncio.sleep, get_running_loop=asyncio.get_running_loop))
+    result = asyncio.run(api.command.build().get_user_function().__wrapped__(request(), client))
+    assert result.status_code == 202 and json.loads(result.get_body())['confirmation'] == 'pending'
+    assert len(timeouts) == len(client.events) == 1 and 0 < timeouts[0] <= 15
 
 
 def test_cancel_then_approve_is_refused(api, monkeypatch):

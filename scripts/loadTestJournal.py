@@ -160,9 +160,15 @@ class Journal:
                                       {'decision': 'approve', 'actor': 'synthetic-load-reviewer'})
             receipt = self.receipt('approval-response', case_id=identifier, http_status=response.status_code,
                                    body=response.text)
+            try:
+                body = json.loads(response.text)
+            except (ValueError, TypeError):
+                body = {}
             with self.lock:
                 self.report['approvals'][identifier].update(state='responded', http_status=response.status_code,
-                                                           receipt=receipt, finished_utc=utc())
+                    receipt=receipt, finished_utc=utc(),
+                    pending_confirmation=response.status_code == 202 and isinstance(body, dict)
+                    and body.get('accepted') is True and body.get('confirmation') == 'pending')
                 self.save()
             if response.status_code not in (202, 409, 503):
                 raise RuntimeError('Approval returned HTTP ' + str(response.status_code))
@@ -173,6 +179,7 @@ class Journal:
     def approval_counts(self):
         entries = list(self.report['approvals'].values())
         return {'http_503_responses': sum(item.get('http_status') == 503 for item in entries),
+                'pending_confirmation_responses': sum(item.get('pending_confirmation', False) for item in entries),
                 'http_response_unknown': sum('http_status' not in item for item in entries)}
 
 

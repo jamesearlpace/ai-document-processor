@@ -200,6 +200,7 @@ def test_two_people_required_and_duplicate_actor_does_not_count():
     context = Context()
     assert drive(context, [decision(), decision(), decision('two')], {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
     assert [a['actor'] for a in context.records[-1]['approvals']] == ['one', 'two']
+    assert sum(item.get('command_id') == 'oneapprove' for item in context.records[-1]['history']) == 1
 
 
 def test_second_person_correction_requires_approval_of_new_revision():

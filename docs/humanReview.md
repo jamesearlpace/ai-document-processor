@@ -71,10 +71,23 @@ Invoke-RestMethod -Method Post -Uri "$env:REVIEW_URL/reviews/$env:CASE_ID/decisi
 ```
 
 Use `decision=reject` to reject. Include `corrected_output` for corrections; invalid
-model JSON requires a valid corrected object or list before approval. Accepted
-commands return 202 only after the orchestration records them. A repeated decision
-returns 409. A 503 acknowledgement timeout means the event was submitted: read the
-case before retrying. A command ID is included for reconciliation.
+model JSON requires a valid corrected object or list before approval. After Durable
+accepts the event submission, HTTP 202 includes `accepted: true`, `command_id`, and
+`confirmation: recorded` if the command is already in the case history. If the
+15-second confirmation wait expires or its read fails, it instead returns
+`confirmation: pending`. This accepts the command for processing; it does not say
+the business decision is committed. A pending command can still lose a concurrent
+race, expire or be superseded by cancellation. Poll `GET /reviews/{id}` and match
+the `command_id` in `history`, then check the recorded status and outcome. Do not
+resend while pending. Failed event submission does not return an accepted receipt.
+
+A decision repeated after its first response confirms recording returns 409.
+Before the sole writer persists that decision, identical requests can both return
+pending 202 with the same command ID; they do not count as two approvals. Thus an
+immediate duplicate is not guaranteed to return 409 when the first 202 is pending.
+There is no separate API reservation write. The optional page keeps the submitted
+case's controls disabled while pending; Refresh reads its status without repeating
+the POST. Retain the command ID if leaving or reloading the page.
 
 `POST /reviews/{id}/cancel` accepts `actor`, `comment` and `reason`.
 `POST /reviews/{id}/retry` accepts `actor` and `comment` and is available only in
@@ -201,7 +214,8 @@ This connection needs a person to create and authorize the Power Automate flow.
    Approve or Reject. An application credential represents the application,
    not the Teams responder; do not pass a typed name as proof of identity.
 4. For corrections, send the reviewer to the page. Display 409 as an already
-   decided case, and reconcile a 503 acknowledgement timeout by reading the case.
+   decided case, and reconcile pending 202 receipts (or older 503 acknowledgement
+   timeouts) by reading the case with the command ID; do not resend while pending.
 5. On `closed`, update the card with the final status. Deduplicate notification IDs.
 
 Validate the flow's connection identity and role assignments with two different
@@ -302,7 +316,10 @@ python scripts/reviewSmokeTest.py --case CASE_ID --check cancel --app APP --reso
 
 `corrected.json` contains the complete output with a deliberate field correction.
 Reports retain the before/after record, command times, HTTP status and live build
-setting. The retry check additionally reads Durable activity history. Each command
+setting and complete command receipts. A pending 202 is followed by bounded GETs
+until its command ID appears in history before a dependent check proceeds. This
+does not test immediate duplicate-409 behavior while the first receipt is pending.
+The retry check additionally reads Durable activity history. Each command
 is journaled before submission. An existing report refuses a second run; reconcile
 the saved case and command receipts after an interruption. Cancel cannot undo an
 activity already in flight. These checks are not a substitute for a real reviewer
@@ -336,7 +353,9 @@ Continuation checks the original bytes and ETags, and never overwrites an input.
 An uncertain upload is read back before conditional creation of the same bytes.
 An approval already recorded as submitting is never sent again, even if the case
 still appears waiting; a lost reply remains unknown until state is reconciled.
-HTTP 503 responses and unknown HTTP outcomes are counted separately. Timings
+Pending-confirmation 202 responses, legacy HTTP 503 responses and unknown HTTP
+outcomes are counted separately. A 202 alone is not completion; final case status
+and gold metadata still have to reconcile. Timings
 include time between segments. The tool leaves synthetic artifacts for inspection
 and does not purge unrelated data or reduce the 3,000-document count.
 

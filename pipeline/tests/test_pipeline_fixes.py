@@ -243,6 +243,7 @@ def test_review_off_text_path_retains_baseline_sequence(runtime):
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
     assert next(flow) == 'runDocIntel'
     assert flow.send('extracted') == 'callAoai'
+    assert context.calls[-1][1]['instance_id'] == context.instance_id
     assert flow.send('{"total":12}') == 'writeToBlob'
     with pytest.raises(StopIteration) as stopped:
         flow.send({'success': True})
@@ -255,6 +256,7 @@ def test_multimodal_calls_model_once(runtime):
     context = Context({'multi_modal': True})
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
     assert next(flow) == 'callAoaiMultiModal'
+    assert context.calls[-1][1]['instance_id'] == context.instance_id
     assert flow.send('{}') == 'writeToBlob'
     with pytest.raises(StopIteration):
         flow.send({'success': True})

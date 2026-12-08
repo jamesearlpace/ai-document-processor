@@ -2,6 +2,11 @@
 
 ## Unreleased pipeline fixes
 
+Submitted review commands return 202 with a command ID and explicit recorded or
+pending confirmation. Pending means accepted for processing, not a committed
+decision. The page and operator tools reconcile with GETs instead of repeating
+the command; pending duplicates can share the same receipt before persistence.
+
 Private App Configuration runtime access uses the shared App Configuration Data
 Reader role definition, correcting an unrelated Key Vault role ID.
 
@@ -64,8 +69,8 @@ principal or managed identity. User deployments retain their existing default.
 
 The load tool can continue its existing 3,000-document journal after interruption.
 It verifies original input bytes and ETags, retains complete API receipts, and
-does not resend an ambiguous approval. HTTP 503 responses and unknown outcomes
-are separate counts. Record-write failure counts require complete Durable history
+does not resend an ambiguous approval. Pending 202, legacy HTTP 503 and unknown
+outcomes are separate counts. Record-write failure counts require complete Durable history
 reconciliation; review-API coverage alone cannot establish them.
 
 The optional private-network VM bootstraps from an explicit repository and
