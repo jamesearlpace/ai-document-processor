@@ -2,6 +2,11 @@
 
 ## Unreleased pipeline fixes
 
+Deployment checks read the actual hosting plan and require live Always On for
+Dedicated apps before continuing. Disabled or unreadable settings fail explicitly;
+hooks do not repair them. Documentation covers organizational automation drift,
+while Flex Consumption remains exempt from the Dedicated setting.
+
 Telemetry queries distinguish redacted payload metadata from content, use HTTP
 status for rate errors, and inspect actual Durable scheduling/failure fields.
 Scheduler runtime hub settings use canonical lowercase names while retaining
