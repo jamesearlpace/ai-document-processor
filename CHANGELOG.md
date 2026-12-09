@@ -2,6 +2,9 @@
 
 ## Unreleased pipeline fixes
 
+The pipeline pins multidict 6.7.1, replacing the yanked 6.3.0 release and
+including subsequent memory-leak fixes within the same major version.
+
 Deployment checks read the actual hosting plan and require live Always On for
 Dedicated apps before continuing. Disabled or unreadable settings fail explicitly;
 hooks do not repair them. Documentation covers organizational automation drift,
