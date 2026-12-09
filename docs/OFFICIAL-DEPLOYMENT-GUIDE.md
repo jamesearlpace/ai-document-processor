@@ -116,6 +116,26 @@ pipeline/
 | **Debugging** | Easier | More difficult |
 | **SKU Options** | B1, B2, S1, S2, S3, P1v2, P2v2, P3v2 | FC1 |
 
+Dedicated templates enable Always On. The predeploy, postprovision and postdeploy
+checks read the actual hosting plan and require the live setting to be `true`
+before continuing. They fail without changing it when it is disabled or unreadable.
+Flex Consumption does not require this Dedicated setting.
+
+Organizational automation can change the setting after deployment. If automatic
+blob processing or timers stop after idle time, or evaluation acknowledges uploads
+but never receives outputs, inspect the live configuration and Activity Log:
+
+```bash
+az functionapp config show --resource-group <RESOURCE_GROUP> --name <FUNCTION_APP> --query alwaysOn
+```
+
+Confirm the Dedicated hosting plan, identify the writer with the platform owner,
+and resolve the automation or policy that changes the setting before an authorized
+configuration repair. Re-run the preflight with the selected azd environment:
+`python scripts/deployHooks.py predeploy`. A successful run after a manual repair
+does not prove that a fresh deployment preserves the setting. See Microsoft's
+[Dedicated hosting guidance](https://learn.microsoft.com/azure/azure-functions/dedicated-plan#always-on).
+
 ### Network Isolation
 
 | Parameter | `false` | `true` |

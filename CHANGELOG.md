@@ -2,6 +2,11 @@
 
 ## Unreleased pipeline fixes
 
+Deployment checks read the actual hosting plan and require live Always On for
+Dedicated apps before continuing. Disabled or unreadable settings fail explicitly;
+hooks do not repair them. Documentation covers organizational automation drift,
+while Flex Consumption remains exempt from the Dedicated setting.
+
 Submitted review commands return 202 with a command ID and explicit recorded or
 pending confirmation. Pending means accepted for processing, not a committed
 decision. The page and operator tools reconcile with GETs instead of repeating
