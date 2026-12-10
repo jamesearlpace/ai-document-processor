@@ -2,6 +2,9 @@
 
 ## Unreleased pipeline fixes
 
+Private Azure Monitor endpoints associate all five existing DNS zones, including
+the workspace ingestion, agent and solution-pack endpoints.
+
 The pipeline pins multidict 6.7.1, replacing the yanked 6.3.0 release and
 including subsequent memory-leak fixes within the same major version.
 

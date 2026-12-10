@@ -339,7 +339,13 @@ module logAnalyticsPe './modules/network/private-endpoint.bicep' = if (_networkI
     subnetId: _networkIsolation?vnet.outputs.aiSubId:''
     serviceId: azureMonitorPrivateLinkScope.outputs.id
     groupIds: ['azuremonitor']
-    dnsZoneId: _networkIsolation?azMonitorDnsZone.outputs.id:''
+    dnsZoneIds: [
+      azMonitorDnsZone.outputs.id
+      omsInsightsDnsZone.outputs.id
+      odsInsightsDnsZone.outputs.id
+      automationDnsZone.outputs.id
+      blobDnsZone.outputs.id
+    ]
   }
 }
 
