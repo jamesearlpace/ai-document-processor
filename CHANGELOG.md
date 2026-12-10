@@ -2,6 +2,9 @@
 
 ## Unreleased pipeline fixes
 
+Telemetry queries distinguish redacted payload metadata from content, use HTTP
+status for rate errors, and inspect actual Durable scheduling/failure fields.
+
 Chat history lazily reuses one Cosmos client per worker, including concurrent first
 use. All three model chat-history writes are best effort, with content-free case
 warnings. Failed diagnostic writes no longer discard a model result or cause its
