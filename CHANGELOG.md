@@ -5,10 +5,21 @@
 Private Azure Monitor endpoints associate all five existing DNS zones, including
 the workspace ingestion, agent and solution-pack endpoints.
 
+The pipeline pins multidict 6.7.1, replacing the yanked 6.3.0 release and
+including subsequent memory-leak fixes within the same major version.
+
 Deployment checks read the actual hosting plan and require live Always On for
 Dedicated apps before continuing. Disabled or unreadable settings fail explicitly;
 hooks do not repair them. Documentation covers organizational automation drift,
 while Flex Consumption remains exempt from the Dedicated setting.
+
+Telemetry queries distinguish redacted payload metadata from content, use HTTP
+status for rate errors, and inspect actual Durable scheduling/failure fields.
+
+Chat history lazily reuses one Cosmos client per worker, including concurrent first
+use. All three model chat-history writes are best effort, with content-free case
+warnings. Failed diagnostic writes no longer discard a model result or cause its
+retry; approval and case-record writes remain mandatory.
 
 Submitted review commands return 202 with a command ID and explicit recorded or
 pending confirmation. Pending means accepted for processing, not a committed
@@ -53,17 +64,6 @@ pinned account module, account/project naming and model defaults. Model deployme
 capacity is configurable with its existing default of 100. Test VM Reader role
 assignment names now include the principal ID so identity recreation is supported.
 
-The multidict pin is 6.7.1, replacing the yanked 6.3.0 release and including its
-subsequent memory-leak corrections without a major-version change.
-
-Telemetry queries distinguish redacted payload metadata from content, use HTTP
-status for rate errors, and inspect actual Durable scheduling/failure fields.
-
-Chat history lazily reuses one Cosmos client per worker, including concurrent first
-use. All three model chat-history writes are best effort, with content-free case
-warnings. Failed diagnostic writes no longer discard a model result or cause its
-retry.
-
 App Configuration connection strings are no longer logged by the configuration
 fallback. The original leak required that fallback path; standard deployments
 that successfully use the endpoint and managed identity did not log the string.
@@ -106,7 +106,6 @@ verified end to end. A revoked test sign-in prevented further cloud validation.
 The load run, second hosting plan and isolated-network exercises remain unrun.
 Do not treat this preview tag as a production readiness claim.
 
-Durable Task Scheduler and automated prompt tuning are excluded until their
-required live checks can be completed. The default Durable backend remains Azure
-Storage. Existing cases must be drained before changing replay-sensitive workflow
-code or a state backend.
+Durable Task Scheduler and prompt tuning are excluded from this release. The
+default Durable backend remains Azure Storage. Existing cases must be drained
+before changing replay-sensitive workflow code or a state backend.
