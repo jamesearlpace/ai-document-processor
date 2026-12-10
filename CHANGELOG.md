@@ -2,6 +2,13 @@
 
 ## Unreleased pipeline fixes
 
+The isolated App Configuration store and AI Foundry account disable public access.
+The AI Foundry account does so independently
+of its separately deployed private endpoint. A thin local wrapper retains the same
+pinned account module, account/project naming and model defaults. Model deployment
+capacity is configurable with its existing default of 100. Test VM Reader role
+assignment names now include the principal ID so identity recreation is supported.
+
 The multidict pin is 6.7.1, replacing the yanked 6.3.0 release and including its
 subsequent memory-leak corrections without a major-version change.
 

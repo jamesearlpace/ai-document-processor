@@ -44,6 +44,9 @@
         "aoaiLocation": {
             "value": "${AOAI_LOCATION}"
         },
+        "openaiDeploymentCapacity": {
+            "value": "${OPENAI_DEPLOYMENT_CAPACITY=100}"
+        },
         "azureReuseConfig": {
             "value": {
                 "aoaiReuse": "${AOAI_REUSE}",

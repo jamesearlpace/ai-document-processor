@@ -39,6 +39,10 @@ param aoaiLocation string = ''
 // This handles the case where azd passes an empty string when AOAI_LOCATION is not set.
 var _aoaiLocation = !empty(aoaiLocation) ? aoaiLocation : location
 
+@description('Capacity of the existing gpt-5-mini GlobalStandard deployment. Match available regional quota.')
+@minValue(1)
+param openaiDeploymentCapacity int = 100
+
 @description('Network isolation? If yes it will create the private endpoints.')
 @allowed([false, true])
 param networkIsolation bool
@@ -677,15 +681,14 @@ module reviews './modules/db/reviews.bicep' = {
 // Note: baseName max 12 chars, so using substring of suffix
 var aiFoundryBaseName = substring(suffix, 0, 12)
 
-module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
+module aiFoundry './modules/ai/ai-foundry.bicep' = {
   name: 'aiFoundryDeployment'
   params: {
     // Required: baseName is used for naming resources (max 12 chars)
     baseName: aiFoundryBaseName
     
-    // includeAssociatedResources: false means we don't want AVM to create 
-    // Key Vault, Storage, CosmosDB, AI Search - we have our own
-    includeAssociatedResources: false
+    // Key Vault, Storage, CosmosDB and AI Search remain separately managed.
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
     
     // AI Foundry configuration with location and networking
     aiFoundryConfiguration: {
@@ -694,16 +697,9 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
       location: _aoaiLocation
       // Keep API key authentication enabled for local development
       disableLocalAuth: false
-      // networking / privateEndpointSubnetResourceId intentionally omitted here.
-      // The AVM module creates the Private Endpoint in the SAME deployment as the account,
-      // which causes a race condition: ARM reports the account "Done" while its internal
-      // provisioningState is still "Accepted", making the PE creation fail with
-      // AccountProvisioningStateInvalid. The PE is instead created in a dedicated
-      // module (aiFoundryPe) below, with an explicit dependsOn to run sequentially.
+      // The private endpoint is created by aiFoundryPe after this account and its
+      // model deployments finish, avoiding AccountProvisioningStateInvalid.
     }
-    
-    // Do NOT pass privateEndpointSubnetResourceId here — see comment above.
-    privateEndpointSubnetResourceId: ''
     
     // Model deployments - using correct AVM schema
     aiModelDeployments: [
@@ -716,7 +712,7 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
         }
         sku: {
           name: 'GlobalStandard'
-          capacity: 100
+          capacity: openaiDeploymentCapacity
         }
       }
     ]
@@ -831,7 +827,7 @@ module appConfig './modules/app_config/appconfig.bicep' = {
     //timestamp: ''
     //subnetId: (_networkIsolation && !_vnetReuse)?vnet.outputs.appIntSubId:''
     //uaiId: ''  //uaiAppConfig.id
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
   }
 }
 
@@ -1503,12 +1499,14 @@ module testVmUAI 'br/public:avm/res/managed-identity/user-assigned-identity:0.4.
 }
 
 // The runner can discover this deployment; data permissions are granted separately.
-resource testVmReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (_deployVM && _networkIsolation) {
-  name: guid(resourceGroup().id, _ztVmName, 'test-vm-reader', roles.general.reader)
-  properties: {
-    principalId: testVmUAI.outputs.principalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.general.reader)
+module testVmReader './modules/security/resource-group-role-assignment.bicep' = if (_deployVM && _networkIsolation) {
+  name: 'test-vm-reader'
+  params: {
+    roleAssignments: [{
+      principalId: testVmUAI.outputs.principalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.general.reader)
+    }]
   }
 }
 
