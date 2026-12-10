@@ -2,6 +2,9 @@
 
 ## Unreleased pipeline fixes
 
+Private Azure Monitor endpoints associate all five existing DNS zones, including
+the workspace ingestion, agent and solution-pack endpoints.
+
 Deployment checks read the actual hosting plan and require live Always On for
 Dedicated apps before continuing. Disabled or unreadable settings fail explicitly;
 hooks do not repair them. Documentation covers organizational automation drift,
