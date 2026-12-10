@@ -57,6 +57,19 @@ def save_report(path, report):
     temporary.replace(path)
 
 
+def golden_documents(args):
+    """Select a named subset without copying or changing the golden set."""
+    documents = [path for path in sorted(args.golden.iterdir())
+                 if path.is_file() and path.suffix.lower() in ('.pdf', '.png', '.jpg', '.jpeg', '.docx')]
+    selected = getattr(args, 'documents', None)
+    if selected is not None:
+        unknown = set(selected) - {path.name for path in documents}
+        if unknown or not selected:
+            raise ValueError('Evaluation subset is empty or names unknown documents')
+        documents = [path for path in documents if path.name in selected]
+    return documents
+
+
 def run_eval(args):
     # An explicit tenant and CLI credential prevent a local corporate credential fallback.
     from azure.core.exceptions import ResourceNotFoundError
@@ -83,9 +96,7 @@ def run_eval(args):
     hard_cases = args.golden / 'hard-cases.json'
     report['hard_cases'] = json.loads(hard_cases.read_text(encoding='utf-8')) if hard_cases.exists() else []
     expected, inputs, candidates, cleanup = {}, {}, {}, []
-    for document in sorted(args.golden.glob('*')):
-        if document.suffix.lower() not in ('.pdf', '.png', '.jpg', '.jpeg', '.docx'):
-            continue
+    for document in golden_documents(args):
         answer = document.with_suffix('.expected.json')
         if not answer.exists():
             report['skipped'].append(str(document))
@@ -97,7 +108,7 @@ def run_eval(args):
                                      Path(unique_name).stem + '-output.json']
     if not expected:
         raise ValueError('No golden documents with expected answers')
-    prompt = storage.get_blob_client('prompts', 'prompts.yaml').download_blob().readall()
+    prompt = storage.get_blob_client('prompts', getattr(args, 'live_prompt_name', 'prompts.yaml')).download_blob().readall()
     report['prompt_sha256'] = hashlib.sha256(prompt).hexdigest()
     timeout = args.timeout_seconds if args.timeout_seconds is not None else config.get('timeout_minutes', 15) * 60
     deadline = time.monotonic() + timeout

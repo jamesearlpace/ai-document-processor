@@ -57,6 +57,12 @@ Private App Configuration uses the same generated settings through a VNet seedin
 hook, with scoped identity checks, bounded role retries and verified writes.
 The storage key-access opt-in now reaches both accounts; its default stays false.
 
+An explicit tune command evaluates the current prompt on deterministic tune and
+holdout splits, tries at most three system-prompt revisions, and writes a local
+proposal only when holdout gain and field-regression guards pass. It refuses small
+sets, declines good or overfit candidates, reports estimated calls, and preserves
+the live prompt, schema, rules and model. Live accuracy checks remain required.
+
 The isolated App Configuration store and AI Foundry account disable public access.
 The AI Foundry account does so independently
 of its separately deployed private endpoint. A thin local wrapper retains the same
