@@ -147,6 +147,18 @@
         "maximumInstanceCount": {
             "value": "${FUNCTION_MAXIMUM_INSTANCE_COUNT=100}"
         },
+        "durableBackend": {
+            "value": "${DURABLE_BACKEND=azureStorage}"
+        },
+        "durableSchedulerSku": {
+            "value": "${DURABLE_SCHEDULER_SKU=Consumption}"
+        },
+        "durableSchedulerCapacity": {
+            "value": "${DURABLE_SCHEDULER_CAPACITY=1}"
+        },
+        "durableSchedulerSubnetId": {
+            "value": "${DURABLE_SCHEDULER_SUBNET_ID=}"
+        },
         "humanReviewEnabled": {
             "value": "${HUMAN_REVIEW_ENABLED=false}"
         },

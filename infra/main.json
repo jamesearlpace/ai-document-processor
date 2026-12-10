@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "13166628680314898277"
+      "templateHash": "4133372485422293045"
     }
   },
   "definitions": {
@@ -212,6 +212,47 @@
       "defaultValue": 100,
       "minValue": 1,
       "maxValue": 1000
+    },
+    "durableBackend": {
+      "type": "string",
+      "defaultValue": "azureStorage",
+      "allowedValues": [
+        "azureStorage",
+        "durableTaskScheduler"
+      ],
+      "metadata": {
+        "description": "Durable state backend. Drain all instances before changing an existing deployment."
+      }
+    },
+    "durableSchedulerSku": {
+      "type": "string",
+      "defaultValue": "Consumption",
+      "allowedValues": [
+        "Consumption",
+        "Dedicated"
+      ]
+    },
+    "durableSchedulerCapacity": {
+      "type": "int",
+      "defaultValue": 1,
+      "minValue": 1,
+      "maxValue": 3
+    },
+    "durableSchedulerSubnetId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Private endpoint subnet ID when using a reused virtual network."
+      }
+    },
+    "durableSchedulerDnsZones": {
+      "type": "array",
+      "defaultValue": [
+        "privatelink.durabletask.io"
+      ],
+      "metadata": {
+        "description": "Private DNS zones returned by the scheduler privateLinkResources API. Default is commercial Azure."
+      }
     },
     "principalId": {
       "type": "string",
@@ -19362,6 +19403,366 @@
         }
       }
     },
+    "durableScheduler": {
+      "condition": "[equals(parameters('durableBackend'), 'durableTaskScheduler')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "durable-task-scheduler",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "name": {
+            "value": "[format('dts-{0}', variables('suffix'))]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[variables('tags')]"
+          },
+          "sku": {
+            "value": "[parameters('durableSchedulerSku')]"
+          },
+          "capacity": {
+            "value": "[parameters('durableSchedulerCapacity')]"
+          },
+          "principalId": {
+            "value": "[reference('uaiFrontendMsi').outputs.principalId.value]"
+          },
+          "clientId": {
+            "value": "[reference('uaiFrontendMsi').outputs.clientId.value]"
+          },
+          "taskHubName": "[if(empty(parameters('processingFunctionAppNameOverride')), createObject('value', 'documentprocessor'), createObject('value', variables('alternateAppHubName')))]",
+          "networkIsolation": {
+            "value": "[variables('_networkIsolation')]"
+          },
+          "subnetId": "[if(not(variables('_networkIsolation')), createObject('value', ''), if(variables('_vnetReuse'), createObject('value', parameters('durableSchedulerSubnetId')), createObject('value', reference('vnet').outputs.aiSubId.value)))]",
+          "virtualNetworkId": "[if(not(variables('_networkIsolation')), createObject('value', ''), if(variables('_vnetReuse'), createObject('value', resourceId(variables('_azureReuseConfig').existingVnetResourceGroupName, 'Microsoft.Network/virtualNetworks', variables('_vnetName'))), createObject('value', reference('vnet').outputs.id.value)))]",
+          "privateDnsZones": {
+            "value": "[parameters('durableSchedulerDnsZones')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "12806110440686764588"
+            }
+          },
+          "parameters": {
+            "name": {
+              "type": "string",
+              "metadata": {
+                "description": "Optional managed Durable backend. No orchestration state migrates from Azure Storage."
+              }
+            },
+            "location": {
+              "type": "string"
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {}
+            },
+            "sku": {
+              "type": "string",
+              "defaultValue": "Consumption",
+              "allowedValues": [
+                "Consumption",
+                "Dedicated"
+              ]
+            },
+            "capacity": {
+              "type": "int",
+              "defaultValue": 1,
+              "minValue": 1,
+              "maxValue": 3
+            },
+            "taskHubName": {
+              "type": "string",
+              "defaultValue": "documentprocessor",
+              "minLength": 3,
+              "maxLength": 45
+            },
+            "principalId": {
+              "type": "string"
+            },
+            "clientId": {
+              "type": "string"
+            },
+            "networkIsolation": {
+              "type": "bool",
+              "defaultValue": false
+            },
+            "subnetId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "virtualNetworkId": {
+              "type": "string",
+              "defaultValue": ""
+            },
+            "privateDnsZones": {
+              "type": "array",
+              "defaultValue": [
+                "privatelink.durabletask.io"
+              ],
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "runtimeTaskHubName": "[toLower(parameters('taskHubName'))]",
+            "contributorRole": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0ad04412-c4d5-4796-b79c-f76d14c8d402')]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.DurableTask/schedulers",
+              "apiVersion": "2026-02-01",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "ipAllowlist": "[if(parameters('networkIsolation'), createArray(), createArray('0.0.0.0/0'))]",
+                "publicNetworkAccess": "[if(parameters('networkIsolation'), 'Disabled', 'Enabled')]",
+                "sku": "[union(createObject('name', parameters('sku')), if(equals(parameters('sku'), 'Dedicated'), createObject('capacity', parameters('capacity')), createObject()))]"
+              }
+            },
+            {
+              "type": "Microsoft.DurableTask/schedulers/taskHubs",
+              "apiVersion": "2026-02-01",
+              "name": "[format('{0}/{1}', parameters('name'), parameters('taskHubName'))]",
+              "properties": {},
+              "dependsOn": [
+                "[resourceId('Microsoft.DurableTask/schedulers', parameters('name'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.DurableTask/schedulers/taskHubs', parameters('name'), parameters('taskHubName'))]",
+              "name": "[guid(resourceId('Microsoft.DurableTask/schedulers/taskHubs', parameters('name'), parameters('taskHubName')), parameters('principalId'), variables('contributorRole'))]",
+              "properties": {
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal",
+                "roleDefinitionId": "[variables('contributorRole')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.DurableTask/schedulers/taskHubs', parameters('name'), parameters('taskHubName'))]"
+              ]
+            },
+            {
+              "copy": {
+                "name": "dnsZones",
+                "count": "[length(parameters('privateDnsZones'))]"
+              },
+              "condition": "[parameters('networkIsolation')]",
+              "type": "Microsoft.Network/privateDnsZones",
+              "apiVersion": "2024-06-01",
+              "name": "[parameters('privateDnsZones')[copyIndex()]]",
+              "location": "global",
+              "tags": "[parameters('tags')]"
+            },
+            {
+              "copy": {
+                "name": "dnsLinks",
+                "count": "[length(parameters('privateDnsZones'))]"
+              },
+              "condition": "[parameters('networkIsolation')]",
+              "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+              "apiVersion": "2024-06-01",
+              "name": "[format('{0}/{1}-link', parameters('privateDnsZones')[copyIndex()], parameters('name'))]",
+              "location": "global",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "virtualNetwork": {
+                  "id": "[parameters('virtualNetworkId')]"
+                },
+                "registrationEnabled": false
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateDnsZones', parameters('privateDnsZones')[copyIndex()])]"
+              ]
+            },
+            {
+              "condition": "[parameters('networkIsolation')]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[format('{0}-private-endpoint', parameters('name'))]",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "name": {
+                    "value": "[format('{0}-pe', parameters('name'))]"
+                  },
+                  "location": {
+                    "value": "[parameters('location')]"
+                  },
+                  "tags": {
+                    "value": "[parameters('tags')]"
+                  },
+                  "subnetId": {
+                    "value": "[parameters('subnetId')]"
+                  },
+                  "serviceId": {
+                    "value": "[resourceId('Microsoft.DurableTask/schedulers', parameters('name'))]"
+                  },
+                  "groupIds": {
+                    "value": [
+                      "scheduler"
+                    ]
+                  },
+                  "dnsZoneIds": {
+                    "copy": [
+                      {
+                        "name": "value",
+                        "count": "[length(parameters('privateDnsZones'))]",
+                        "input": "[resourceId('Microsoft.Network/privateDnsZones', parameters('privateDnsZones')[copyIndex('value')])]"
+                      }
+                    ]
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.49.2.45890",
+                      "templateHash": "17557860087476066094"
+                    }
+                  },
+                  "parameters": {
+                    "location": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "type": "object",
+                      "defaultValue": {}
+                    },
+                    "serviceId": {
+                      "type": "string"
+                    },
+                    "subnetId": {
+                      "type": "string"
+                    },
+                    "groupIds": {
+                      "type": "array",
+                      "defaultValue": []
+                    },
+                    "dnsZoneId": {
+                      "type": "string",
+                      "defaultValue": ""
+                    },
+                    "dnsZoneIds": {
+                      "type": "array",
+                      "defaultValue": []
+                    }
+                  },
+                  "variables": {
+                    "effectiveZoneIds": "[if(not(empty(parameters('dnsZoneIds'))), parameters('dnsZoneIds'), createArray(parameters('dnsZoneId')))]"
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Network/privateEndpoints",
+                      "apiVersion": "2024-05-01",
+                      "name": "[parameters('name')]",
+                      "location": "[parameters('location')]",
+                      "tags": "[parameters('tags')]",
+                      "properties": {
+                        "subnet": {
+                          "id": "[parameters('subnetId')]"
+                        },
+                        "privateLinkServiceConnections": [
+                          {
+                            "name": "privatelinkServiceonnection",
+                            "properties": {
+                              "privateLinkServiceId": "[parameters('serviceId')]",
+                              "groupIds": "[parameters('groupIds')]"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                      "apiVersion": "2024-05-01",
+                      "name": "[format('{0}/{1}', parameters('name'), format('{0}-group', parameters('name')))]",
+                      "properties": {
+                        "copy": [
+                          {
+                            "name": "privateDnsZoneConfigs",
+                            "count": "[length(variables('effectiveZoneIds'))]",
+                            "input": {
+                              "name": "[format('config{0}', add(copyIndex('privateDnsZoneConfigs'), 1))]",
+                              "properties": {
+                                "privateDnsZoneId": "[variables('effectiveZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Network/privateEndpoints', parameters('name'))]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "name": {
+                      "type": "string",
+                      "value": "[parameters('name')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "dnsZones",
+                "[resourceId('Microsoft.DurableTask/schedulers', parameters('name'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.DurableTask/schedulers', parameters('name'))]"
+            },
+            "endpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.DurableTask/schedulers', parameters('name')), '2026-02-01').endpoint]"
+            },
+            "taskHubName": {
+              "type": "string",
+              "value": "[variables('runtimeTaskHubName')]"
+            },
+            "appSettings": {
+              "type": "object",
+              "value": {
+                "AzureFunctionsJobHost__extensionBundle__version": "[4.32.0, 5.0.0)",
+                "AzureFunctionsJobHost__extensions__durableTask__hubName": "[variables('runtimeTaskHubName')]",
+                "AzureFunctionsJobHost__extensions__durableTask__storageProvider__type": "azureManaged",
+                "AzureFunctionsJobHost__extensions__durableTask__storageProvider__connectionStringName": "DURABLE_TASK_SCHEDULER_CONNECTION_STRING",
+                "DURABLE_TASK_SCHEDULER_CONNECTION_STRING": "[format('Endpoint={0};TaskHub={1};Authentication=ManagedIdentity;ClientID={2}', reference(resourceId('Microsoft.DurableTask/schedulers', parameters('name')), '2026-02-01').endpoint, variables('runtimeTaskHubName'), parameters('clientId'))]",
+                "TASKHUB_NAME": "[variables('runtimeTaskHubName')]"
+              }
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "uaiFrontendMsi",
+        "vnet"
+      ]
+    },
     "processingFunctionApp": {
       "type": "Microsoft.Resources/deployments",
       "apiVersion": "2025-04-01",
@@ -19414,7 +19815,7 @@
             "value": [
               {
                 "name": "appsettings",
-                "properties": "[union(createObject('BLOB_TRIGGER_SOURCE', parameters('blobTriggerSource'), 'FUNCTION_APP_HOST_PLAN', parameters('functionAppHostPlan'), 'AZURE_NETWORK_ISOLATION', string(variables('_networkIsolation')), 'HUMAN_REVIEW_ENABLED', string(parameters('humanReviewEnabled')), 'COSMOS_DB_REVIEWS_CONTAINER', parameters('reviewContainerName'), 'REVIEW_CONFIG_FILE', parameters('reviewConfigFile'), 'RELEASE_CONTAINER', parameters('releaseContainer'), 'REVIEW_AUTH_MODE', if(empty(parameters('reviewAuthClientId')), 'key', 'entra'), 'REVIEW_PAGE_ENABLED', string(parameters('reviewPageEnabled')), 'HISTORY_RETENTION_DAYS', string(parameters('historyRetentionDays')), 'REVIEW_RECORD_RETENTION_DAYS', string(parameters('reviewRecordRetentionDays')), 'WEBSITE_AUTH_AAD_ALLOWED_TENANTS', subscription().tenantId, 'WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL', 'true', 'AOAI_MULTI_MODAL', string(parameters('multiModal')), 'AI_VISION_ENABLED', string(parameters('ai_vision_enabled')), 'LOG_CONTENT', string(parameters('logContent')), 'OUTPUT_KEEP_FOLDERS', string(parameters('outputKeepFolders')), 'OPENAI_API_VERSION', variables('openaiApiVersion'), 'AZURE_TENANT_ID', subscription().tenantId, 'AZURE_CLIENT_ID', reference('uaiFrontendMsi').outputs.clientId.value, 'allow_environment_variables', 'true', 'APP_CONFIGURATION_URI', format('https://{0}.azconfig.io', variables('appConfigName')), 'WEBSITE_VNET_ROUTE_ALL', if(parameters('networkIsolation'), '1', '0'), 'WEBSITE_DNS_SERVER', if(parameters('networkIsolation'), '168.63.129.16', ''), 'WEBSITE_HTTPLOGGING_RETENTION_DAYS', '7', 'FUNCTIONS_EXTENSION_VERSION', '~4', 'APPINSIGHTS_INSTRUMENTATIONKEY', reference('appInsights').outputs.instrumentationKey.value, 'AzureWebJobsStorage__credential', 'managedidentity', 'AzureWebJobsStorage__clientId', reference('uaiFrontendMsi').outputs.clientId.value, 'AzureWebJobsStorage__accountName', variables('funcStorageName'), 'DataStorage__clientId', reference('uaiFrontendMsi').outputs.clientId.value, 'DataStorage__accountName', variables('storageAccountName'), 'DataStorage__credential', 'managedidentity'), if(equals(parameters('functionAppHostPlan'), 'FlexConsumption'), if(equals(parameters('functionAppHostPlan'), 'FlexConsumption'), createObject('APPLICATIONINSIGHTS_CONNECTION_STRING', reference('appInsights').outputs.connectionString.value, 'APPLICATIONINSIGHTS_AUTHENTICATION_STRING', format('ClientId={0};Authorization=AAD', reference('uaiFrontendMsi').outputs.clientId.value), 'AzureWebJobsStorage__blobServiceUri', format('https://{0}.blob.{1}', variables('funcStorageName'), environment().suffixes.storage), 'AzureWebJobsStorage__queueServiceUri', format('https://{0}.queue.{1}', variables('funcStorageName'), environment().suffixes.storage), 'AzureWebJobsStorage__tableServiceUri', format('https://{0}.table.{1}', variables('funcStorageName'), environment().suffixes.storage), 'DataStorage__blobServiceUri', format('https://{0}.blob.{1}', variables('storageAccountName'), environment().suffixes.storage), 'DataStorage__queueServiceUri', format('https://{0}.queue.{1}', variables('storageAccountName'), environment().suffixes.storage), 'DataStorage__tableServiceUri', format('https://{0}.table.{1}', variables('storageAccountName'), environment().suffixes.storage)), createObject()), variables('dedicatedAppSettings')), if(empty(parameters('processingFunctionAppNameOverride')), createObject(), createObject('AzureFunctionsWebHost__hostid', format('host{0}', uniqueString(variables('processingFunctionAppName'))), 'AzureFunctionsJobHost__extensions__durableTask__hubName', variables('alternateAppHubName'))), if(empty(parameters('reviewAuthSecretUri')), createObject(), createObject('REVIEW_AUTH_CLIENT_SECRET', format('@Microsoft.KeyVault(SecretUri={0})', parameters('reviewAuthSecretUri')))), if(empty(parameters('reviewNotifySecretUri')), createObject(), createObject('REVIEW_NOTIFY_URL', format('@Microsoft.KeyVault(SecretUri={0})', parameters('reviewNotifySecretUri')))))]"
+                "properties": "[union(createObject('BLOB_TRIGGER_SOURCE', parameters('blobTriggerSource'), 'FUNCTION_APP_HOST_PLAN', parameters('functionAppHostPlan'), 'AZURE_NETWORK_ISOLATION', string(variables('_networkIsolation')), 'HUMAN_REVIEW_ENABLED', string(parameters('humanReviewEnabled')), 'COSMOS_DB_REVIEWS_CONTAINER', parameters('reviewContainerName'), 'REVIEW_CONFIG_FILE', parameters('reviewConfigFile'), 'RELEASE_CONTAINER', parameters('releaseContainer'), 'REVIEW_AUTH_MODE', if(empty(parameters('reviewAuthClientId')), 'key', 'entra'), 'REVIEW_PAGE_ENABLED', string(parameters('reviewPageEnabled')), 'HISTORY_RETENTION_DAYS', string(parameters('historyRetentionDays')), 'REVIEW_RECORD_RETENTION_DAYS', string(parameters('reviewRecordRetentionDays')), 'WEBSITE_AUTH_AAD_ALLOWED_TENANTS', subscription().tenantId, 'WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL', 'true', 'AOAI_MULTI_MODAL', string(parameters('multiModal')), 'AI_VISION_ENABLED', string(parameters('ai_vision_enabled')), 'LOG_CONTENT', string(parameters('logContent')), 'OUTPUT_KEEP_FOLDERS', string(parameters('outputKeepFolders')), 'OPENAI_API_VERSION', variables('openaiApiVersion'), 'AZURE_TENANT_ID', subscription().tenantId, 'AZURE_CLIENT_ID', reference('uaiFrontendMsi').outputs.clientId.value, 'allow_environment_variables', 'true', 'APP_CONFIGURATION_URI', format('https://{0}.azconfig.io', variables('appConfigName')), 'WEBSITE_VNET_ROUTE_ALL', if(parameters('networkIsolation'), '1', '0'), 'WEBSITE_DNS_SERVER', if(parameters('networkIsolation'), '168.63.129.16', ''), 'WEBSITE_HTTPLOGGING_RETENTION_DAYS', '7', 'FUNCTIONS_EXTENSION_VERSION', '~4', 'APPINSIGHTS_INSTRUMENTATIONKEY', reference('appInsights').outputs.instrumentationKey.value, 'AzureWebJobsStorage__credential', 'managedidentity', 'AzureWebJobsStorage__clientId', reference('uaiFrontendMsi').outputs.clientId.value, 'AzureWebJobsStorage__accountName', variables('funcStorageName'), 'DataStorage__clientId', reference('uaiFrontendMsi').outputs.clientId.value, 'DataStorage__accountName', variables('storageAccountName'), 'DataStorage__credential', 'managedidentity'), if(equals(parameters('functionAppHostPlan'), 'FlexConsumption'), if(equals(parameters('functionAppHostPlan'), 'FlexConsumption'), createObject('APPLICATIONINSIGHTS_CONNECTION_STRING', reference('appInsights').outputs.connectionString.value, 'APPLICATIONINSIGHTS_AUTHENTICATION_STRING', format('ClientId={0};Authorization=AAD', reference('uaiFrontendMsi').outputs.clientId.value), 'AzureWebJobsStorage__blobServiceUri', format('https://{0}.blob.{1}', variables('funcStorageName'), environment().suffixes.storage), 'AzureWebJobsStorage__queueServiceUri', format('https://{0}.queue.{1}', variables('funcStorageName'), environment().suffixes.storage), 'AzureWebJobsStorage__tableServiceUri', format('https://{0}.table.{1}', variables('funcStorageName'), environment().suffixes.storage), 'DataStorage__blobServiceUri', format('https://{0}.blob.{1}', variables('storageAccountName'), environment().suffixes.storage), 'DataStorage__queueServiceUri', format('https://{0}.queue.{1}', variables('storageAccountName'), environment().suffixes.storage), 'DataStorage__tableServiceUri', format('https://{0}.table.{1}', variables('storageAccountName'), environment().suffixes.storage)), createObject()), variables('dedicatedAppSettings')), if(empty(parameters('processingFunctionAppNameOverride')), createObject(), createObject('AzureFunctionsWebHost__hostid', format('host{0}', uniqueString(variables('processingFunctionAppName'))), 'AzureFunctionsJobHost__extensions__durableTask__hubName', variables('alternateAppHubName'))), if(equals(parameters('durableBackend'), 'durableTaskScheduler'), reference('durableScheduler').outputs.appSettings.value, createObject()), if(empty(parameters('reviewAuthSecretUri')), createObject(), createObject('REVIEW_AUTH_CLIENT_SECRET', format('@Microsoft.KeyVault(SecretUri={0})', parameters('reviewAuthSecretUri')))), if(empty(parameters('reviewNotifySecretUri')), createObject(), createObject('REVIEW_NOTIFY_URL', format('@Microsoft.KeyVault(SecretUri={0})', parameters('reviewNotifySecretUri')))))]"
               }
             ]
           }
@@ -31905,6 +32306,7 @@
       },
       "dependsOn": [
         "appInsights",
+        "durableScheduler",
         "hostingPlan",
         "procFuncStorage",
         "uaiFrontendMsi",
@@ -44244,6 +44646,22 @@
     "FUNCTION_APP_NAME": {
       "type": "string",
       "value": "[reference('processingFunctionApp').outputs.name.value]"
+    },
+    "DURABLE_BACKEND": {
+      "type": "string",
+      "value": "[parameters('durableBackend')]"
+    },
+    "DURABLE_TASK_SCHEDULER_ID": {
+      "type": "string",
+      "value": "[if(equals(parameters('durableBackend'), 'durableTaskScheduler'), reference('durableScheduler').outputs.id.value, '')]"
+    },
+    "DURABLE_TASK_SCHEDULER_ENDPOINT": {
+      "type": "string",
+      "value": "[if(equals(parameters('durableBackend'), 'durableTaskScheduler'), reference('durableScheduler').outputs.endpoint.value, '')]"
+    },
+    "DURABLE_TASK_HUB_NAME": {
+      "type": "string",
+      "value": "[if(equals(parameters('durableBackend'), 'durableTaskScheduler'), reference('durableScheduler').outputs.taskHubName.value, if(empty(parameters('processingFunctionAppNameOverride')), '', variables('alternateAppHubName')))]"
     },
     "AZURE_STORAGE_ACCOUNT": {
       "type": "string",

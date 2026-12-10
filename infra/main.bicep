@@ -100,6 +100,19 @@ param reviewRecordRetentionDays int = 0
 @maxValue(1000)
 param maximumInstanceCount int = 100
 
+@description('Durable state backend. Drain all instances before changing an existing deployment.')
+@allowed(['azureStorage', 'durableTaskScheduler'])
+param durableBackend string = 'azureStorage'
+@allowed(['Consumption', 'Dedicated'])
+param durableSchedulerSku string = 'Consumption'
+@minValue(1)
+@maxValue(3)
+param durableSchedulerCapacity int = 1
+@description('Private endpoint subnet ID when using a reused virtual network.')
+param durableSchedulerSubnetId string = ''
+@description('Private DNS zones returned by the scheduler privateLinkResources API. Default is commercial Azure.')
+param durableSchedulerDnsZones array = ['privatelink.durabletask.io']
+
 // PricipalId that will have access to KeyVault secrets, this is automatically set by the 'azd' tool to the principal runing azd
 @description('Id of the user or app to assign application roles')
 param principalId string = ''
@@ -1092,6 +1105,26 @@ module uaiFrontendMsi './modules/security/managed-identity.bicep' = {
   }
 }
 
+module durableScheduler './modules/compute/durable-task-scheduler.bicep' = if (durableBackend == 'durableTaskScheduler') {
+  name: 'durable-task-scheduler'
+  params: {
+    name: 'dts-${suffix}'
+    location: location
+    tags: tags
+    sku: durableSchedulerSku
+    capacity: durableSchedulerCapacity
+    principalId: uaiFrontendMsi.outputs.principalId
+    clientId: uaiFrontendMsi.outputs.clientId
+    taskHubName: empty(processingFunctionAppNameOverride) ? 'documentprocessor' : alternateAppHubName
+    networkIsolation: _networkIsolation
+    subnetId: !_networkIsolation ? '' : _vnetReuse ? durableSchedulerSubnetId : vnet.outputs.aiSubId
+    virtualNetworkId: !_networkIsolation ? '' : _vnetReuse
+      ? resourceId(_azureReuseConfig.existingVnetResourceGroupName, 'Microsoft.Network/virtualNetworks', _vnetName)
+      : vnet.outputs.id
+    privateDnsZones: durableSchedulerDnsZones
+  }
+}
+
 
 var commonAppSettings = {
   BLOB_TRIGGER_SOURCE: blobTriggerSource
@@ -1160,6 +1193,7 @@ var functionAppSettings = union(commonAppSettings, planSpecificAppSettings,
     AzureFunctionsWebHost__hostid: 'host${uniqueString(processingFunctionAppName)}'
     AzureFunctionsJobHost__extensions__durableTask__hubName: alternateAppHubName
   },
+  durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.appSettings : {},
   empty(reviewAuthSecretUri) ? {} : { REVIEW_AUTH_CLIENT_SECRET: '@Microsoft.KeyVault(SecretUri=${reviewAuthSecretUri})' },
   empty(reviewNotifySecretUri) ? {} : { REVIEW_NOTIFY_URL: '@Microsoft.KeyVault(SecretUri=${reviewNotifySecretUri})' })
 
@@ -1676,6 +1710,10 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
 
 output RESOURCE_GROUP string = resourceGroup().name
 output FUNCTION_APP_NAME string = processingFunctionApp.outputs.name
+output DURABLE_BACKEND string = durableBackend
+output DURABLE_TASK_SCHEDULER_ID string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.id : ''
+output DURABLE_TASK_SCHEDULER_ENDPOINT string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.endpoint : ''
+output DURABLE_TASK_HUB_NAME string = durableBackend == 'durableTaskScheduler' ? durableScheduler.outputs.taskHubName : empty(processingFunctionAppNameOverride) ? '' : alternateAppHubName
 output AZURE_STORAGE_ACCOUNT string = storage.outputs.name
 // output FUNCTION_URL string = processingFunctionApp.outputs.uri
 output OPENAI_API_VERSION string = openaiApiVersion

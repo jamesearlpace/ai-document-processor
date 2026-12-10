@@ -15,6 +15,8 @@ while Flex Consumption remains exempt from the Dedicated setting.
 
 Telemetry queries distinguish redacted payload metadata from content, use HTTP
 status for rate errors, and inspect actual Durable scheduling/failure fields.
+Scheduler runtime hub settings use canonical lowercase names while retaining
+existing ARM hub names and role scopes.
 
 Chat history lazily reuses one Cosmos client per worker, including concurrent first
 use. All three model chat-history writes are best effort, with content-free case
@@ -62,6 +64,11 @@ holdout splits, tries at most three system-prompt revisions, and writes a local
 proposal only when holdout gain and field-regression guards pass. It refuses small
 sets, declines good or overfit candidates, reports estimated calls, and preserves
 the live prompt, schema, rules and model. Live accuracy checks remain required.
+
+An optional Durable Task Scheduler backend provisions a task hub, managed identity
+access, host overrides and isolated-network private endpoints. Azure Storage stays
+the default. Existing instances must be drained before changing backends. Cloud
+smoke checks and dashboard verification remain required before adopting the option.
 
 The isolated App Configuration store and AI Foundry account disable public access.
 The AI Foundry account does so independently
@@ -112,6 +119,7 @@ verified end to end. A revoked test sign-in prevented further cloud validation.
 The load run, second hosting plan and isolated-network exercises remain unrun.
 Do not treat this preview tag as a production readiness claim.
 
-Durable Task Scheduler and prompt tuning are excluded from this release. The
-default Durable backend remains Azure Storage. Existing cases must be drained
-before changing replay-sensitive workflow code or a state backend.
+This preview tag excluded Durable Task Scheduler and prompt tuning. Their later
+optional implementations are described under Unreleased above. The default Durable
+backend remains Azure Storage. Existing cases must be drained before changing
+replay-sensitive workflow code or a state backend.
