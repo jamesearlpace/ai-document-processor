@@ -2,6 +2,11 @@
 
 ## Unreleased pipeline fixes
 
+Chat history lazily reuses one Cosmos client per worker, including concurrent first
+use. All three model chat-history writes are best effort, with content-free case
+warnings. Failed diagnostic writes no longer discard a model result or cause its
+retry.
+
 App Configuration connection strings are no longer logged by the configuration
 fallback. The original leak required that fallback path; standard deployments
 that successfully use the endpoint and managed identity did not log the string.
