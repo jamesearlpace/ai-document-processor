@@ -746,7 +746,7 @@ module aiFoundry './modules/ai/ai-foundry.bicep' = {
 // Fix: AccountProvisioningStateInvalid race condition
 // The AVM module creates the account first and the PE second within the SAME deployment,
 // so ARM can start the PE before the account's internal provisioningState reaches "Succeeded".
-// By creating the PE here â€” outside the AVM module â€” with dependsOn: [aiFoundry], ARM guarantees
+// By creating the PE here — outside the AVM module — with dependsOn: [aiFoundry], ARM guarantees
 // the entire aiFoundry deployment (account + project) is fully complete before this PE starts.
 module aiFoundryPe './modules/network/private-endpoint.bicep' = if (_networkIsolation && !_vnetReuse) {
   name: 'aiFoundryPe'
