@@ -1,6 +1,9 @@
 import json
+import os
 from pathlib import Path
 import re
+import sys
+import time
 from types import SimpleNamespace
 import pytest
 from deployHooks import Commands, deploy, provision
@@ -13,6 +16,10 @@ from pipelineUtils.blob_trigger import blob_trigger_source
 class HookCommands:
     def __init__(self, existing=True, succeeded=True, source='EventGrid', plan='Dedicated', isolated=False):
         self.calls = []
+        self.deadline = time.monotonic() + 30
+        self.registration = {'properties': {'provisioningState': 'Succeeded', 'destination': {
+            'endpointType': 'WebHook', 'properties': {
+                'endpointBaseUrl': 'https://synthetic-app.azurewebsites.net/runtime/webhooks/blobs'}}}}
         self.plan_id = '/subscriptions/synthetic-subscription/resourceGroups/synthetic-group/providers/Microsoft.Web/serverfarms/synthetic-plan'
         self.tier = 'FlexConsumption' if plan == 'FlexConsumption' else 'Basic'
         self.always_on = True
@@ -48,8 +55,9 @@ class HookCommands:
             return json.dumps('synthetic-secret')
         if words[1:4] == ['storage', 'blob', 'exists']:
             return json.dumps({'exists': True})
-        if words[1:5] == ['eventgrid', 'system-topic', 'event-subscription', 'create']:
+        if words[1] == 'rest':
             assert secret
+            return json.dumps(self.registration)
         return '{}'
 
 
@@ -69,7 +77,7 @@ def test_dedicated_always_on_drift_stops_before_writes_or_evaluation(always_on, 
             phase(command, VALUES, lambda _: pytest.fail('must not evaluate'))
         else:
             phase(command, VALUES)
-    assert not any(word in words for words, _ in command.calls for word in ('set', 'create', 'upload'))
+    assert not any(word in words for words, _ in command.calls for word in ('set', 'create', 'put', 'upload'))
 
 
 @pytest.mark.parametrize('tier', ['FlexConsumption', 'Dynamic', 'ElasticPremium'])
@@ -86,7 +94,7 @@ def test_unreadable_live_hosting_plan_stops_before_deployment_changes(missing):
     setattr(command, missing, None)
     with pytest.raises(RuntimeError, match='Live hosting plan'):
         deploy(command, VALUES, lambda _: pytest.fail('must not evaluate'))
-    assert not any(word in words for words, _ in command.calls for word in ('set', 'create', 'upload'))
+    assert not any(word in words for words, _ in command.calls for word in ('set', 'create', 'put', 'upload'))
 
 
 def test_azd_parameter_names_are_declared_in_the_template():
@@ -103,14 +111,164 @@ def test_each_deploy_runs_eval_and_preserves_its_exit_status(existing, exit_code
     calls = []
     assert deploy(command, VALUES, lambda values: calls.append(values) or exit_code) == exit_code
     assert calls == [VALUES]
-    assert sum('create' in words for words, _ in command.calls) == (0 if existing else 1)
+    assert sum('put' in words for words, _ in command.calls) == (0 if existing else 1)
+
+
+class RegistrationCommands(HookCommands):
+    def __init__(self, replies):
+        super().__init__(existing=False)
+        self.replies = iter(replies)
+        self.requests = []
+
+    def run(self, words, secret=False):
+        if words[:2] != ['az', 'rest']:
+            return super().run(words, secret=secret)
+        self.calls.append((words, secret))
+        assert secret and '--subscription' in words
+        assert not any('synthetic-secret' in word or '&code=' in word for word in words)
+        assert words[words.index('--url') + 1] == (
+            'https://management.azure.com/subscriptions/synthetic-subscription/resourceGroups/synthetic-group/'
+            'providers/Microsoft.EventGrid/systemTopics/synthetic-topic/'
+            'eventSubscriptions/bronze-blob-trigger?api-version=2022-06-15')
+        if words[words.index('--method') + 1] == 'put':
+            request = Path(words[words.index('--body') + 1].removeprefix('@'))
+            self.requests.append(request)
+            assert json.loads(request.read_text(encoding='utf-8')) == {'properties': {
+                'destination': {'endpointType': 'WebHook', 'properties': {'endpointUrl':
+                    'https://synthetic-app.azurewebsites.net/runtime/webhooks/blobs'
+                    '?functionName=Host.Functions.start_orchestrator_on_blob&code=synthetic-secret'}},
+                'filter': {'includedEventTypes': ['Microsoft.Storage.BlobCreated'],
+                           'subjectBeginsWith': '/blobServices/default/containers/bronze/'}}}
+        reply = next(self.replies)
+        if isinstance(reply, Exception):
+            raise reply
+        if reply is None or reply == '':
+            return json.dumps(reply) if reply is None else ''
+        resource = json.loads(json.dumps(self.registration))
+        resource['properties']['provisioningState'] = reply
+        if reply == 'wrong-target':
+            resource['properties']['provisioningState'] = 'Succeeded'
+            resource['properties']['destination']['properties']['endpointBaseUrl'] = (
+                'https://other-app.azurewebsites.net/runtime/webhooks/blobs')
+        return json.dumps(resource)
+
+
+@pytest.mark.parametrize('replies,expected_error,methods', [
+    (['Succeeded', 'Succeeded'], None, ['put', 'get']),
+    (['Creating', 'Updating', 'Succeeded'], None, ['put', 'get', 'get']),
+    (['Accepted', 'Succeeded'], None, ['put', 'get']),
+    (['Failed'], RuntimeError, ['put']),
+    ([None], RuntimeError, ['put']),
+    ([''], RuntimeError, ['put']),
+    (['Succeeded', 'Failed'], RuntimeError, ['put', 'get']),
+    (['Succeeded', 'wrong-target'], RuntimeError, ['put', 'get']),
+    (['Creating', None], RuntimeError, ['put', 'get']),
+    ([RuntimeError('az failed with exit 42')], RuntimeError, ['put']),
+    (['Creating', RuntimeError('GET returned 404')], RuntimeError, ['put', 'get']),
+])
+def test_registration_requires_terminal_readback_without_repeating_put(replies, expected_error, methods, monkeypatch, capsys):
+    monkeypatch.setattr('deployHooks.time.sleep', lambda _: None)
+    command = RegistrationCommands(replies)
+    evaluations = []
+    evaluate = lambda _: evaluations.append(True) or 0
+    if expected_error:
+        with pytest.raises(expected_error) as failure:
+            deploy(command, VALUES, evaluate)
+        assert 'synthetic-secret' not in str(failure.value)
+    else:
+        assert deploy(command, VALUES, evaluate) == 0
+    assert [words[words.index('--method') + 1] for words, _ in command.calls if words[1] == 'rest'] == methods
+    assert len(command.requests) == 1
+    assert all(not request.parent.exists() for request in command.requests)
+    assert evaluations == ([] if expected_error else [True])
+    output = capsys.readouterr()
+    assert ('Event Grid subscription created' in output.out) == (expected_error is None)
+    assert 'synthetic-secret' not in output.out + output.err
+
+
+def test_registration_deadline_preserves_unsettled_outcome_without_retry(monkeypatch, capsys):
+    clock = [100.0]
+    monkeypatch.setattr('deployHooks.time.monotonic', lambda: clock[0])
+    monkeypatch.setattr('deployHooks.time.sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    command = RegistrationCommands(['Creating', 'Creating'])
+    command.deadline = 101.0
+    with pytest.raises(TimeoutError, match='unsettled; reconcile'):
+        deploy(command, VALUES, lambda _: pytest.fail('must not evaluate'))
+    assert [words[words.index('--method') + 1] for words, _ in command.calls if words[1] == 'rest'] == ['put', 'get']
+    assert len(command.requests) == 1 and not command.requests[0].parent.exists()
+    assert 'Event Grid subscription created' not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('exit_code', [0, 42])
+def test_registration_body_file_survives_real_cli_shim_without_second_command(exit_code, monkeypatch, tmp_path, capsys):
+    # On Windows this exercises the real .cmd parsing boundary, without Azure or credentials.
+    shim = tmp_path / ('az.cmd' if os.name == 'nt' else 'az')
+    capture = tmp_path / 'capture.py'
+    receipt = tmp_path / 'arguments.jsonl'
+    second = tmp_path / 'second-command.txt'
+    body_root = tmp_path / 'request files'
+    body_root.mkdir()
+    monkeypatch.setattr('deployHooks.tempfile.tempdir', str(body_root))
+    capture.write_text(
+        "import json, os, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "body = None\n"
+        "if '--body' in args:\n"
+        "    body = json.loads(pathlib.Path(args[args.index('--body') + 1][1:]).read_text(encoding='utf-8'))\n"
+        "with open(os.environ['HOOK_RECEIPT'], 'a', encoding='utf-8') as output:\n"
+        "    output.write(json.dumps({'args': args, 'body': body}) + '\\n')\n"
+        "if os.environ['HOOK_EXIT'] != '0':\n"
+        "    print('synthetic-secret', file=sys.stderr)\n"
+        "else:\n"
+        "    print(json.dumps({'properties': {'provisioningState': 'Succeeded', 'destination': {"
+        "'endpointType': 'WebHook', 'properties': {'endpointBaseUrl': "
+        "'https://synthetic-app.azurewebsites.net/runtime/webhooks/blobs'}}}}))\n"
+        "sys.exit(int(os.environ['HOOK_EXIT']))\n", encoding='utf-8')
+    if os.name == 'nt':
+        shim.write_text(f'@"{sys.executable}" "{capture}" %*\n', encoding='utf-8')
+        (tmp_path / 'code.cmd').write_text('@echo invoked>"%HOOK_SECOND%"\n@exit /b 0\n', encoding='utf-8')
+    else:
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{capture}" "$@"\n', encoding='utf-8')
+        shim.chmod(0o700)
+    monkeypatch.setenv('HOOK_RECEIPT', str(receipt))
+    monkeypatch.setenv('HOOK_SECOND', str(second))
+    monkeypatch.setenv('HOOK_EXIT', str(exit_code))
+    monkeypatch.setenv('PATH', str(tmp_path) + os.pathsep + os.environ.get('PATH', ''))
+    monkeypatch.setattr('deployHooks.ROOT', tmp_path)
+    monkeypatch.setattr('deployHooks.shutil.which', lambda name: str(shim) if name == 'az' else None)
+
+    class ShimCommands(HookCommands):
+        def run(self, words, secret=False):
+            if words[:2] == ['az', 'rest']:
+                return Commands.run(self, words, secret=secret)
+            return super().run(words, secret=secret)
+
+    command = ShimCommands(existing=False)
+    if exit_code:
+        with pytest.raises(RuntimeError, match='az failed with exit 42') as failure:
+            deploy(command, VALUES, lambda _: pytest.fail('must not evaluate'))
+        assert 'synthetic-secret' not in str(failure.value)
+    else:
+        assert deploy(command, VALUES, lambda _: 0) == 0
+    rows = [json.loads(line) for line in receipt.read_text(encoding='utf-8').splitlines()]
+    assert len(rows) == (1 if exit_code else 2)
+    assert not second.exists()
+    for row in rows:
+        assert row['args'][-5:] == ['--subscription', 'synthetic-subscription', '--only-show-errors', '-o', 'json']
+        assert not any('synthetic-secret' in word or '&code=' in word for word in row['args'])
+    assert rows[0]['body']['properties']['destination']['properties']['endpointUrl'].endswith('&code=synthetic-secret')
+    request = Path(rows[0]['args'][rows[0]['args'].index('--body') + 1][1:])
+    assert not request.parent.exists()
+    output = capsys.readouterr()
+    assert 'synthetic-secret' not in output.out + output.err
+    assert ('Event Grid subscription created' in output.out) == (exit_code == 0)
 
 
 def test_failed_existing_subscription_stops_without_recreating_or_evaluating():
     command = HookCommands(succeeded=False)
     with pytest.raises(RuntimeError, match='reconcile'):
         deploy(command, VALUES, lambda _: pytest.fail('must not evaluate'))
-    assert not any('create' in words for words, _ in command.calls)
+    assert not any('create' in words or 'put' in words for words, _ in command.calls)
 
 
 @pytest.mark.parametrize('exit_code', [0, 1, 2])
@@ -118,7 +276,7 @@ def test_private_polling_deploy_still_stamps_and_runs_eval_without_a_webhook(exi
     command = HookCommands(existing=False, source='LogsAndContainerScan', isolated=True)
     assert deploy(command, VALUES, lambda _: exit_code) == exit_code
     assert any('BUILD_COMMIT=' + 'a' * 40 in words for words, _ in command.calls)
-    assert not any('keys' in words or 'create' in words for words, _ in command.calls)
+    assert not any('keys' in words or 'create' in words or 'put' in words for words, _ in command.calls)
 
 
 def test_polling_refuses_a_competing_eventgrid_listener():
@@ -142,7 +300,7 @@ def test_unrelated_security_subscription_coexists_without_mutation(source, exist
     command.subscriptions.append(subscription)
     assert deploy(command, VALUES, lambda _: 7) == 7
     assert command.subscriptions[-1] == subscription
-    assert sum('create' in words for words, _ in command.calls) == creates
+    assert sum('put' in words for words, _ in command.calls) == creates
     assert not any('delete' in words or 'update' in words for words, _ in command.calls)
 
 
@@ -166,7 +324,8 @@ def test_unexpected_subscription_name_cannot_hide_pipeline_destination(propertie
     with pytest.raises(RuntimeError, match='reconcile') as failure:
         deploy(command, VALUES, lambda _: pytest.fail('must reconcile pipeline listener'))
     assert 'SECRET' not in str(failure.value) + capsys.readouterr().out
-    assert not any('keys' in words or 'create' in words or 'delete' in words for words, _ in command.calls)
+    assert not any('keys' in words or 'create' in words or 'put' in words or 'delete' in words
+                   for words, _ in command.calls)
 
 
 def test_existing_owned_subscription_does_not_hide_second_pipeline_listener():
@@ -181,7 +340,7 @@ def test_owned_subscription_name_must_point_to_the_expected_app():
     command.subscriptions[0]['destination'] = SECURITY_DESTINATION
     with pytest.raises(RuntimeError, match='destination'):
         deploy(command, VALUES, lambda _: pytest.fail('a matching name is insufficient'))
-    assert not any('create' in words or 'delete' in words for words, _ in command.calls)
+    assert not any('create' in words or 'put' in words or 'delete' in words for words, _ in command.calls)
 
 
 def test_missing_webhook_destination_cannot_be_assumed_unrelated():
@@ -209,7 +368,7 @@ def test_private_flex_deploy_refuses_before_stamping_or_webhook_creation():
     command = HookCommands(plan='FlexConsumption', isolated=True)
     with pytest.raises(ValueError, match='Private automatic blob ingestion requires'):
         deploy(command, VALUES, lambda _: pytest.fail('unsupported configuration'))
-    assert not any('set' in words or 'create' in words for words, _ in command.calls)
+    assert not any('set' in words or 'create' in words or 'put' in words for words, _ in command.calls)
 
 
 def test_provision_preserves_existing_prompts():

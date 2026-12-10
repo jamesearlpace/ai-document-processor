@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -181,10 +182,32 @@ def deploy(command, values, evaluate=None):
         if not key:
             raise RuntimeError('Blob extension key is not ready; reconcile deployment before retrying')
         endpoint = f'https://{app}.azurewebsites.net/runtime/webhooks/blobs?functionName=Host.Functions.start_orchestrator_on_blob&code={key}'
-        azure(command, values, ['eventgrid', 'system-topic', 'event-subscription', 'create', '-g', group,
-            '--system-topic-name', topic, '-n', name, '--endpoint-type', 'webhook', '--endpoint', endpoint,
-            '--included-event-types', 'Microsoft.Storage.BlobCreated', '--subject-begins-with',
-            '/blobServices/default/containers/bronze/'], secret=True)
+        resource = (f"https://management.azure.com/subscriptions/{values['AZURE_SUBSCRIPTION_ID']}"
+                    f'/resourceGroups/{group}/providers/Microsoft.EventGrid/systemTopics/{topic}'
+                    f'/eventSubscriptions/{name}?api-version=2022-06-15')
+        body = {'properties': {
+            'destination': {'endpointType': 'WebHook', 'properties': {'endpointUrl': endpoint}},
+            'filter': {'includedEventTypes': ['Microsoft.Storage.BlobCreated'],
+                       'subjectBeginsWith': '/blobServices/default/containers/bronze/'}}}
+        # Keep the signed URL out of Windows batch arguments and command logs.
+        with tempfile.TemporaryDirectory(prefix='eventgrid-hook-') as folder:
+            request = Path(folder) / 'request.json'
+            request.write_text(json.dumps(body), encoding='utf-8')
+            created = azure(command, values, ['rest', '--method', 'put', '--url', resource,
+                                             '--body', '@' + str(request)], secret=True)
+        while isinstance(created, dict) and created.get('properties', {}).get('provisioningState') in ('Creating', 'Updating', 'Accepted', 'Succeeded'):
+            remaining = command.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Event Grid creation is unsettled; reconcile the existing resource before retrying')
+            if created.get('properties', {}).get('provisioningState') != 'Succeeded':
+                time.sleep(min(2, remaining))
+            created = azure(command, values, ['rest', '--method', 'get', '--url', resource], secret=True)
+            if isinstance(created, dict) and created.get('properties', {}).get('provisioningState') == 'Succeeded':
+                break
+        if (not isinstance(created, dict)
+                or created.get('properties', {}).get('provisioningState') != 'Succeeded'
+                or subscription_target(created, values) != 'app'):
+            raise RuntimeError('Event Grid creation was not verified; reconcile the existing resource before retrying')
         print('Event Grid subscription created', flush=True)
     if str(values.get('EVAL_ON_DEPLOY', 'false')).lower() != 'true':
         print('Evaluation disabled: EVAL_ON_DEPLOY=false', flush=True)
