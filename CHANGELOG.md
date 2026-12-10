@@ -2,6 +2,9 @@
 
 ## Unreleased pipeline fixes
 
+The multidict pin is 6.7.1, replacing the yanked 6.3.0 release and including its
+subsequent memory-leak corrections without a major-version change.
+
 Telemetry queries distinguish redacted payload metadata from content, use HTTP
 status for rate errors, and inspect actual Durable scheduling/failure fields.
 
