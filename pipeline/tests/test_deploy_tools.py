@@ -13,6 +13,9 @@ from pipelineUtils.blob_trigger import blob_trigger_source
 class HookCommands:
     def __init__(self, existing=True, succeeded=True, source='EventGrid', plan='Dedicated', isolated=False):
         self.calls = []
+        self.plan_id = '/subscriptions/synthetic-subscription/resourceGroups/synthetic-group/providers/Microsoft.Web/serverfarms/synthetic-plan'
+        self.tier = 'FlexConsumption' if plan == 'FlexConsumption' else 'Basic'
+        self.always_on = True
         self.existing, self.succeeded = existing, succeeded
         self.subscriptions = [{'name': 'bronze-blob-trigger', 'provisioningState': 'Succeeded' if succeeded else 'Failed',
             'destination': {'endpointType': 'WebHook', 'endpointBaseUrl':
@@ -27,6 +30,13 @@ class HookCommands:
         if words[0] == 'git':
             return ''
         assert '--subscription' in words
+        if words[1:3] == ['functionapp', 'show']:
+            return json.dumps(self.plan_id)
+        if words[1:4] == ['functionapp', 'plan', 'show']:
+            assert words[words.index('--ids') + 1] == self.plan_id
+            return json.dumps(self.tier)
+        if words[1:4] == ['functionapp', 'config', 'show']:
+            return json.dumps(self.always_on)
         if words[1:4] == ['functionapp', 'config', 'appsettings']:
             if words[4] == 'list' and 'BLOB_TRIGGER_SOURCE' in words[words.index('--query') + 1]:
                 return json.dumps([{'name': key, 'value': value} for key, value in self.ingestion.items()])
@@ -46,6 +56,37 @@ class HookCommands:
 VALUES = {'AZURE_SUBSCRIPTION_ID': 'synthetic-subscription', 'PROCESSING_FUNCTION_APP_NAME': 'synthetic-app',
           'AZURE_RESOURCE_GROUP': 'synthetic-group', 'BRONZE_SYSTEM_TOPIC_NAME': 'synthetic-topic',
           'AZURE_STORAGE_ACCOUNT': 'syntheticstorage', 'EVAL_ON_DEPLOY': 'true'}
+
+
+@pytest.mark.parametrize('always_on', [False, None, 'true'])
+@pytest.mark.parametrize('phase', [provision, deploy])
+def test_dedicated_always_on_drift_stops_before_writes_or_evaluation(always_on, phase):
+    command = HookCommands(plan='FlexConsumption')
+    command.tier = 'Basic'  # The actual plan, not an app setting, determines the requirement.
+    command.always_on = always_on
+    with pytest.raises(RuntimeError, match='requires live Always On=true'):
+        if phase == deploy:
+            phase(command, VALUES, lambda _: pytest.fail('must not evaluate'))
+        else:
+            phase(command, VALUES)
+    assert not any(word in words for words, _ in command.calls for word in ('set', 'create', 'upload'))
+
+
+@pytest.mark.parametrize('tier', ['FlexConsumption', 'Dynamic', 'ElasticPremium'])
+def test_platform_activated_plans_do_not_require_always_on(tier):
+    command = HookCommands()
+    command.tier, command.always_on = tier, False
+    assert deploy(command, VALUES, lambda _: 0) == 0
+    assert not any(words[1:4] == ['functionapp', 'config', 'show'] for words, _ in command.calls)
+
+
+@pytest.mark.parametrize('missing', ['plan_id', 'tier'])
+def test_unreadable_live_hosting_plan_stops_before_deployment_changes(missing):
+    command = HookCommands()
+    setattr(command, missing, None)
+    with pytest.raises(RuntimeError, match='Live hosting plan'):
+        deploy(command, VALUES, lambda _: pytest.fail('must not evaluate'))
+    assert not any(word in words for words, _ in command.calls for word in ('set', 'create', 'upload'))
 
 
 def test_azd_parameter_names_are_declared_in_the_template():

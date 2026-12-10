@@ -110,7 +110,12 @@ $parameters.parameters.vmSourceCommit.value = $env:VM_SOURCE_COMMIT
 $parameters | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $env:ADP_ARM_PARAMETERS -Encoding utf8
 az deployment group create --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --template-file infra/main.bicep --parameters "@$env:ADP_ARM_PARAMETERS" --query properties.provisioningState --output tsv --only-show-errors
 if ($LASTEXITCODE -ne 0) { throw 'ARM provisioning failed; inspect it before continuing' }
-az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --query properties.outputs.TEST_VM_MANAGED_IDENTITY_CLIENT_ID.value --output tsv --only-show-errors
+$outputs = az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --query properties.outputs --output json --only-show-errors | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Could not read deployment outputs' }
+$vmManagedIdentityClientId = [string]$outputs.TEST_VM_MANAGED_IDENTITY_CLIENT_ID.value
+$parsedClientId = [guid]::Empty
+if ([string]::IsNullOrWhiteSpace($vmManagedIdentityClientId) -or -not [guid]::TryParse($vmManagedIdentityClientId, [ref]$parsedClientId)) { throw 'VM managed-identity client ID is missing or invalid' }
+$vmManagedIdentityClientId
 ```
 
 Wait for the ARM deployment, including the VM extension and configuration seed,
@@ -143,7 +148,7 @@ if ((azd env get-value AZURE_ENV_NAME --environment $env:AZURE_ENV_NAME --no-pro
 $outputs = az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --query properties.outputs --output json --only-show-errors | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or -not $outputs.PROCESSING_FUNCTION_APP_NAME.value) { throw 'Deployment outputs are missing' }
 foreach ($output in $outputs.PSObject.Properties) {
-  azd env set $output.Name ([string]$output.Value.value) --environment $env:AZURE_ENV_NAME --no-prompt
+  azd env set ($output.Name.ToUpperInvariant()) ([string]$output.Value.value) --environment $env:AZURE_ENV_NAME --no-prompt
   if ($LASTEXITCODE -ne 0) { throw 'Could not import deployment output' }
 }
 azd env set AZURE_TENANT_ID $env:AZURE_TENANT_ID --environment $env:AZURE_ENV_NAME --no-prompt

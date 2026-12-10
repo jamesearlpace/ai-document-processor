@@ -2,6 +2,17 @@
 
 ## Unreleased pipeline fixes
 
+Private Azure Monitor endpoints associate all five existing DNS zones, including
+the workspace ingestion, agent and solution-pack endpoints.
+
+The pipeline pins multidict 6.7.1, replacing the yanked 6.3.0 release and
+including subsequent memory-leak fixes within the same major version.
+
+Deployment checks read the actual hosting plan and require live Always On for
+Dedicated apps before continuing. Disabled or unreadable settings fail explicitly;
+hooks do not repair them. Documentation covers organizational automation drift,
+while Flex Consumption remains exempt from the Dedicated setting.
+
 Telemetry queries distinguish redacted payload metadata from content, use HTTP
 status for rate errors, and inspect actual Durable scheduling/failure fields.
 Scheduler runtime hub settings use canonical lowercase names while retaining

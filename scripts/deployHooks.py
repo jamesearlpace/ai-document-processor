@@ -71,6 +71,22 @@ def check_ingestion(command, values):
         '--query', "[?name=='BLOB_TRIGGER_SOURCE' || name=='FUNCTION_APP_HOST_PLAN' || name=='AZURE_NETWORK_ISOLATION'].{name:name,value:value}"])
     source = blob_trigger_source({item['name']: item['value'] for item in settings})
     print('Live blob trigger source: ' + source, flush=True)
+    plan = azure(command, values, ['functionapp', 'show', '-g', values['AZURE_RESOURCE_GROUP'],
+        '-n', values['PROCESSING_FUNCTION_APP_NAME'], '--query', 'appServicePlanId'])
+    if not isinstance(plan, str) or not plan:
+        raise RuntimeError('Live hosting plan is missing; reconcile it before deployment')
+    tier = azure(command, values, ['functionapp', 'plan', 'show', '--ids', plan, '--query', 'sku.tier'])
+    if not isinstance(tier, str) or not tier:
+        raise RuntimeError('Live hosting plan tier is missing; reconcile it before deployment')
+    print('Live hosting plan tier: ' + tier, flush=True)
+    if tier.lower() not in ('flexconsumption', 'dynamic', 'elasticpremium'):
+        always_on = azure(command, values, ['functionapp', 'config', 'show',
+            '-g', values['AZURE_RESOURCE_GROUP'], '-n', values['PROCESSING_FUNCTION_APP_NAME'],
+            '--query', 'alwaysOn'])
+        if always_on is not True:
+            raise RuntimeError('Dedicated hosting requires live Always On=true; check configuration and '
+                               'organizational automation before retrying. The hook does not change this setting.')
+        print('Live Always On: true', flush=True)
     return source
 
 
