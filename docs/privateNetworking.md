@@ -7,7 +7,7 @@ The supported automatic blob-ingestion configurations are:
 | Dedicated or Flex Consumption | Enabled | `EventGrid` (default) | Existing event-driven ingestion |
 | Dedicated | Disabled | `LogsAndContainerScan` | Private polling ingestion |
 | Dedicated | Disabled | `EventGrid` | Refused: Event Grid cannot reach the app |
-| Flex Consumption | Disabled | Either source | Refused: private push is unavailable and Flex does not support polling |
+| Flex Consumption | Disabled | `PrivateTimerScan` | A monitored timer lists bronze over Private Link |
 
 Event Grid push does not deliver through private endpoints. VNet integration
 provides outbound connectivity; it does not provide Event Grid an inbound path.
@@ -37,6 +37,15 @@ azd env set AZURE_DEPLOY_VM false --no-prompt
 azd provision --no-prompt
 azd deploy --no-prompt
 ```
+
+For private Flex, use `FlexConsumption` and `PrivateTimerScan` in place of
+`Dedicated` and `LogsAndContainerScan` in the provisioning steps. Use SKU
+`FC1` in a Flex-enabled region with available regional memory quota. Each Flex
+worker uses 2,048 MB. The template delegates the integration subnet to
+`Microsoft.App/environments` for Flex. The default Dedicated SKU is `S2`.
+A new jump VM also needs VM-family quota for the selected `vmSize` (eight vCPUs
+for the default `Standard_D8s_v5`). Both plans require quota for the selected
+model, deployment type and region.
 
 ### New jump VM: ARM first, then private hooks and deployment
 
@@ -155,8 +164,10 @@ azd env set AZURE_TENANT_ID $env:AZURE_TENANT_ID --environment $env:AZURE_ENV_NA
 azd env set AZURE_SUBSCRIPTION_ID $env:AZURE_SUBSCRIPTION_ID --environment $env:AZURE_ENV_NAME --no-prompt
 azd env set AZURE_RESOURCE_GROUP $env:AZURE_RESOURCE_GROUP --environment $env:AZURE_ENV_NAME --no-prompt
 azd env set AZURE_NETWORK_ISOLATION true --environment $env:AZURE_ENV_NAME --no-prompt
-azd env set FUNCTION_APP_HOST_PLAN Dedicated --environment $env:AZURE_ENV_NAME --no-prompt
-azd env set BLOB_TRIGGER_SOURCE LogsAndContainerScan --environment $env:AZURE_ENV_NAME --no-prompt
+$appName = $outputs.PROCESSING_FUNCTION_APP_NAME.value
+$ingestion = az functionapp config appsettings list -g $env:AZURE_RESOURCE_GROUP -n $appName --query "[?name=='FUNCTION_APP_HOST_PLAN' || name=='BLOB_TRIGGER_SOURCE'].{name:name,value:value}" -o json | ConvertFrom-Json
+if ($ingestion.Count -ne 2) { throw 'Private ingestion settings unavailable' }
+foreach ($setting in $ingestion) { azd env set $setting.name $setting.value --environment $env:AZURE_ENV_NAME --no-prompt }
 azd hooks run postprovision --environment $env:AZURE_ENV_NAME --no-prompt
 if ($LASTEXITCODE -ne 0) { throw 'Private initialization failed; do not deploy' }
 azd deploy --environment $env:AZURE_ENV_NAME --no-prompt
@@ -234,7 +245,7 @@ if ($values.PROCESSING_FUNCTION_APP_NAME -ne $env:PROCESSING_FUNCTION_APP_NAME) 
 $values.FUNCTION_APP_NAME = $values.PROCESSING_FUNCTION_APP_NAME
 $settings = az functionapp config appsettings list --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $values.PROCESSING_FUNCTION_APP_NAME --query "[?name=='AZURE_NETWORK_ISOLATION' || name=='FUNCTION_APP_HOST_PLAN' || name=='BLOB_TRIGGER_SOURCE' || name=='DataStorage__accountName'].{name:name,value:value}" --output json --only-show-errors | ConvertFrom-Json
 foreach ($setting in $settings) { $values[$setting.name] = $setting.value }
-if ($values.AZURE_NETWORK_ISOLATION -ne 'true' -or $values.FUNCTION_APP_HOST_PLAN -ne 'Dedicated' -or $values.BLOB_TRIGGER_SOURCE -ne 'LogsAndContainerScan' -or $values.DataStorage__accountName -ne $values.AZURE_STORAGE_ACCOUNT) { throw 'Live private ingestion settings differ' }
+if ($values.AZURE_NETWORK_ISOLATION -ne 'true' -or "$($values.FUNCTION_APP_HOST_PLAN)/$($values.BLOB_TRIGGER_SOURCE)" -notin ('Dedicated/LogsAndContainerScan','FlexConsumption/PrivateTimerScan') -or $values.DataStorage__accountName -ne $values.AZURE_STORAGE_ACCOUNT) { throw 'Live private ingestion settings differ' }
 $values.Remove('DataStorage__accountName')
 foreach ($entry in $values.GetEnumerator()) {
   azd env set $entry.Key $entry.Value --environment $env:AZURE_ENV_NAME --no-prompt
@@ -255,13 +266,25 @@ preprovision and predeploy checks reject unsupported combinations. Direct ARM
 deployers must supply the same Bicep parameters and run the hooks; do not bypass
 their compatibility check when publishing application code.
 
-Polling reads new or changed blobs over the existing Storage private endpoint and
+Dedicated blob polling reads new or changed blobs over the existing Storage private endpoint and
 calls the same handler, review snapshot and case-start logic. It can also discover
 existing blobs. Microsoft lists polling latency as up to ten minutes and does not
 recommend it for high-scale containers (over 100,000 blobs or over 100 updates per
 second). It does not support blob-only or hierarchical-namespace storage accounts.
 The template's general-purpose storage account fits this path. Adjust evaluation
 timeouts for polling latency. See the [trigger comparison](https://learn.microsoft.com/en-us/azure/azure-functions/storage-considerations#trigger-on-a-blob-container).
+
+Private Flex uses a [monitored Azure Functions timer](https://learn.microsoft.com/azure/azure-functions/functions-bindings-timer)
+scheduled once per minute. It lists bronze in pages of 64 and saves its cursor in
+`silver/_review-control/flex-scan.json` after dispatching each page. The next
+invocation resumes from that cursor. Each sweep uses the storage service clock
+so blobs modified during one sweep are eligible again in the next. The initial
+sweep includes existing bronze blobs. One timer runs across the scaled instances.
+Cold starts and large containers can increase discovery latency. Use immutable
+names to preserve every input revision. A blob overwritten or deleted before
+discovery cannot be processed as its former version. Repeated discoveries of the
+same name and ETag use the same Durable instance. Retain the control blobs for
+the lifetime of the input container.
 
 The deployment hook verifies the live source, stamps `BUILD_COMMIT`, and continues
 to evaluation when enabled. It creates no Event Grid webhook for polling and
@@ -338,6 +361,14 @@ space. The measured polling path keeps the existing public endpoints disabled.
 
 ## Private App Configuration initialization
 
+Complete the private seed before publishing the Function App. The Python
+worker reads required configuration while loading its functions. If deployment
+succeeds but the function list is empty and health returns HTTP 404, check
+that the seed completed for this store under the designated identity. Follow
+the verification steps below. When recovering an app that was already
+published against an empty store, restart the Function App after the seed
+succeeds, then check the function list and health again.
+
 Public stores retain their existing ARM key-value deployment. Private stores omit
 those child writes: ARM deployment to a private store requires additional ARM
 private-link infrastructure, not just the App Configuration private endpoint.
@@ -379,3 +410,15 @@ obsolete store-scoped assignment.
 `ALLOW_STORAGE_KEY_ACCESS` remains `false` by default and now reaches both the data
 and Functions host storage accounts. Set it explicitly only when key access is
 required; it does not change network access or enable anonymous blob access.
+
+## Uploading a pair from a private runner
+
+Read the live rules and upload both PDFs in one guest command. Verify the
+expected rules digest inside that command before the first conditional create.
+Starting a separate guest command only to check the rules puts both requests
+in the VM agent queue and consumes the caller's deadline before either upload.
+
+If the caller times out, keep the Azure command name and read its instance view.
+A successful guest receipt includes each blob name and source ETag. Match those
+to the workflow's case ID and read its status before submitting another upload.
+A clean invoice can complete without creating a review record.

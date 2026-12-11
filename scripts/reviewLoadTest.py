@@ -1,4 +1,4 @@
-"""One 3,000-document test with a journal. Never automatically repeat a submission."""
+"""One 3,000-document test with a journal. Recover ambiguous approvals within the same reservation."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
@@ -69,7 +69,6 @@ def run_locked(args):
             journal.upload(storage, index, name)
             if index % 25 == 0:
                 print(f'Uploaded {index}/{COUNT}', flush=True)
-            save(args.journal, report)
         attention = set(report.get('attention_case_ids', []))
         while 'case_ids' not in report:
             listed = time.monotonic()
@@ -98,6 +97,12 @@ def run_locked(args):
         records = run_records(api, prefix)
         if coverage(records, names)['missing'] or {item['id'] for item in records} != set(report['case_ids']):
             raise RuntimeError('Case coverage changed before approval continuation')
+        if getattr(args, 'until_waiting', False):
+            if report['approvals'] or any(record['status'] != 'awaiting_review' for record in records):
+                raise RuntimeError('Waiting checkpoint requires all original cases open and zero approval attempts')
+            report.update(state='awaiting_approvals', waiting_checkpoint_utc=utc())
+            print('All reserved cases are waiting. Continue this journal with --resume to submit approvals.')
+            return 0
         report.setdefault('approval_started_utc', utc())
         save(args.journal, report)
 
@@ -127,6 +132,7 @@ def run_locked(args):
             if len(completed) == COUNT and all(item['status'] == 'completed' for item in completed):
                 break
             bounded_wait(api, 10)
+        report['decisions_recorded'] = journal.recorded_decisions(completed)
         blobs = list(storage.get_container_client('gold').list_blobs(name_starts_with=prefix, include=['metadata']))
         released = [blob.metadata.get('case_id') for blob in blobs]
         if len(blobs) != COUNT or set(released) != set(report['case_ids']) or len(set(released)) != COUNT:
@@ -151,7 +157,9 @@ def run_locked(args):
 if __name__ == '__main__':
     options = parser(__doc__)
     options.add_argument('--journal', type=Path, default=Path('eval-reports/load.json'))
-    options.add_argument('--resume', action='store_true', help='Continue the same journal; never reserve a new run or resend an approval')
+    options.add_argument('--resume', action='store_true', help='Reconcile and continue the same reserved run')
+    options.add_argument('--until-waiting', action='store_true',
+                         help='Stop after verifying every case is waiting, before submitting approvals')
     options.add_argument('--workers', type=int, default=8)
     options.add_argument('--app', required=True)
     options.add_argument('--resource-group', required=True)

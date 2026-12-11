@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import threading
 import uuid
+
+import requests
 from azure.core import MatchConditions
 from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from makeSampleInvoices import make_invoice
@@ -114,7 +116,11 @@ class Journal:
             self.receipt('upload-readback', name=name, etag=properties.etag, sha256=observed_hash)
             if observed_hash != entry['sha256'] or (entry.get('etag') and entry['etag'] != properties.etag):
                 raise ValueError('Reserved blob bytes or ETag changed: ' + name)
-            entry.update(state='acknowledged', etag=properties.etag, case_id=case_id(name, properties.etag), utc=utc())
+            identifier = case_id(name, properties.etag)
+            if (entry['state'] == 'acknowledged' and entry.get('etag') == properties.etag
+                    and entry.get('case_id') == identifier):
+                return
+            entry.update(state='acknowledged', etag=properties.etag, case_id=identifier, utc=utc())
             self.save()
 
         if entry['state'] != 'prepared':
@@ -144,32 +150,113 @@ class Journal:
             self.error('upload-error', error, name=name)
             raise
 
+    @staticmethod
+    def matches_decision(entry, event):
+        if entry.get('requested_command_id') or entry.get('command_id'):
+            return event.get('command_id') == (entry.get('requested_command_id') or entry['command_id'])
+        if 'reference' in entry:
+            return event.get('comment') == entry['reference']
+        # Earlier load journals submitted this actor with an empty comment.
+        return event.get('actor') == 'synthetic-load-reviewer' and not event.get('comment')
+
+    def recorded_decisions(self, records):
+        seen = set()
+        for record in records:
+            entry = self.report['approvals'][record['id']]
+            votes = record['approvals']
+            events = [event for event in record['history'] if event['event'] == 'approved']
+            if (record.get('released_by') != 'person' or len(votes) != 1 or len(events) != 1
+                    or not votes[0].get('command_id') or votes[0]['command_id'] != events[0].get('command_id')
+                    or votes[0]['command_id'] in seen or not self.matches_decision(entry, events[0])):
+                raise ValueError('Expected one recorded load decision for case ' + record['id'])
+            seen.add(votes[0]['command_id'])
+        return len(seen)
+
+    def confirmed_approval(self, client, name, upload, entry):
+        identifier = upload['case_id']
+        live = client.get('reviews/' + identifier)
+        if (live['id'] != identifier or live['document_name'] != name
+                or live['source_etag'] != upload['etag'] or live.get('approvals_required') != 1):
+            raise ValueError('Approval recovery requires the original single-approval case')
+        votes = {vote['command_id'] for vote in live['approvals']}
+        for event in live['history']:
+            if event['event'] != 'approved' or event.get('command_id') not in votes:
+                continue
+            matches = self.matches_decision(entry, event)
+            if matches:
+                with self.lock:
+                    entry.update(state='confirmed', command_id=event['command_id'])
+                    self.save()
+                return True
+        if live['status'] != 'awaiting_review' or votes:
+            raise RuntimeError('Original load approval cannot be confirmed for ' + identifier)
+        return False
+
     def approve(self, client, record):
         identifier = record['id']
-        expected = {entry.get('case_id') for entry in self.report['uploads'].values()}
-        if identifier not in expected or record.get('document_name') not in self.report['names']:
+        name = record['document_name']
+        upload = self.report['uploads'].get(name)
+        if not upload or upload.get('case_id') != identifier or name not in self.report['names']:
             raise ValueError('Approval outside reserved cases')
+        path = f'reviews/{identifier}'
         with self.lock:
-            if identifier in self.report['approvals']:
-                # A waiting read cannot prove an earlier POST was never accepted. Never resend.
-                return
-            self.report['approvals'][identifier] = {'state': 'submitting', 'utc': utc()}
-            self.save()
+            entry = self.report['approvals'].get(identifier)
+            continuing = entry is not None
+            if entry is None:
+                if (record.get('status') != 'awaiting_review' or record.get('approvals_required') != 1
+                        or record.get('source_etag') != upload['etag'] or record.get('approvals') != []):
+                    raise ValueError('Expected an unapproved single-approval case for the reserved upload')
+                # Persist the wire ID before sending, including on a process crash.
+                entry = {'state': 'submitting', 'utc': utc(), 'requested_command_id': str(uuid.uuid4())}
+                self.report['approvals'][identifier] = entry
+                try:
+                    self.save()
+                except OSError:
+                    del self.report['approvals'][identifier]
+                    raise
+        if entry.get('http_status') in (202, 503) or entry['state'] == 'confirmed':
+            return
+        if entry.get('http_status') not in (None, 409):
+            raise RuntimeError('Prior approval returned HTTP ' + str(entry['http_status']))
+        body = {'decision': 'approve', 'actor': 'synthetic-load-reviewer'}
+        if 'requested_command_id' in entry:
+            body['command_id'] = entry['requested_command_id']
+        elif 'reference' in entry:
+            body['comment'] = entry['reference']
+
+        # A late first request can race the repeat. This specific workflow
+        # consumes only one approval before leaving its single-review gate.
+        if continuing and self.confirmed_approval(client, name, upload, entry):
+            return
+        attempts = 1 if continuing else 2
+        for attempt in range(1, attempts + 1):
+            try:
+                response = client.request('POST', path + '/decision', body)
+                break
+            except (requests.Timeout, requests.ConnectionError, TimeoutError) as error:
+                self.receipt('approval-error', case_id=identifier, error=type(error).__name__ + ': ' + str(error))
+                if self.confirmed_approval(client, name, upload, entry):
+                    return
+                if attempt == attempts:
+                    raise
         try:
-            response = client.request('POST', f'reviews/{identifier}/decision',
-                                      {'decision': 'approve', 'actor': 'synthetic-load-reviewer'})
             receipt = self.receipt('approval-response', case_id=identifier, http_status=response.status_code,
                                    body=response.text)
             try:
-                body = json.loads(response.text)
+                reply = json.loads(response.text)
             except (ValueError, TypeError):
-                body = {}
+                reply = {}
+            if response.status_code == 202 and 'requested_command_id' in entry and (
+                    not isinstance(reply, dict) or reply.get('command_id') != entry['requested_command_id']):
+                raise RuntimeError('Approval receipt does not match the submitted command ID')
             with self.lock:
                 self.report['approvals'][identifier].update(state='responded', http_status=response.status_code,
-                    receipt=receipt, finished_utc=utc(),
-                    pending_confirmation=response.status_code == 202 and isinstance(body, dict)
-                    and body.get('accepted') is True and body.get('confirmation') == 'pending')
+                    receipt=receipt, finished_utc=utc(), command_id=reply.get('command_id') if isinstance(reply, dict) else None,
+                    pending_confirmation=response.status_code == 202 and isinstance(reply, dict)
+                    and reply.get('accepted') is True and reply.get('confirmation') == 'pending')
                 self.save()
+            if response.status_code == 409 and not self.confirmed_approval(client, name, upload, entry):
+                raise RuntimeError('Approval conflicted without a recorded decision for ' + identifier)
             if response.status_code not in (202, 409, 503):
                 raise RuntimeError('Approval returned HTTP ' + str(response.status_code))
         except Exception as error:

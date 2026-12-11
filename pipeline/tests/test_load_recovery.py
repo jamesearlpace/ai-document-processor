@@ -3,9 +3,11 @@ import hashlib
 import json
 from types import SimpleNamespace
 from pathlib import Path
+from unittest.mock import Mock
 import pytest
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 import loadTestJournal as recovery
+import reviewLoadTest
 from reviewLoadTest import COUNT
 
 
@@ -110,35 +112,145 @@ def test_replaced_or_missing_inputs_refuse_continuation(journal, change):
     assert blob.uploads == 1
 
 
-@pytest.mark.parametrize('status', [202, 'pending-202', 503, 'lost-reply'])
-def test_approval_never_repeats_an_ambiguous_or_acknowledged_post(journal, status):
-    name, blob = journal.report['names'][0], Blob()
-    journal.upload(storage(blob), 1, name)
-    identifier = journal.report['uploads'][name]['case_id']
+@pytest.fixture
+def waiting_case(journal):
+    name = journal.report['names'][0]
+    journal.upload(storage(Blob()), 1, name)
+    upload = journal.report['uploads'][name]
+    return {'id': upload['case_id'], 'document_name': name, 'source_etag': upload['etag'],
+            'approvals_required': 1, 'status': 'awaiting_review', 'approvals': [], 'history': []}
+
+
+@pytest.mark.parametrize('status', [202, 'pending-202', 503])
+def test_acknowledged_approval_is_never_repeated(journal, waiting_case, status):
     calls = []
     def request(*args):
         calls.append(args)
-        if status == 'lost-reply':
-            raise TimeoutError('approval reply lost')
         return SimpleNamespace(status_code=202 if status == 'pending-202' else status,
-            text=json.dumps({'command_id': 'receipt', 'accepted': True,
+            text=json.dumps({'command_id': args[2]['command_id'], 'accepted': True,
                              'confirmation': 'pending' if status == 'pending-202' else 'recorded'}))
     client = SimpleNamespace(request=request)
-    record = {'id': identifier, 'document_name': name}
-    if status == 'lost-reply':
-        with pytest.raises(TimeoutError):
-            journal.approve(client, record)
-    else:
-        journal.approve(client, record)
+    journal.approve(client, waiting_case)
     restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
-    restored.approve(client, record)
+    restored.approve(client, waiting_case)
     assert len(calls) == 1
     assert restored.approval_counts() == {'pending_confirmation_responses': int(status == 'pending-202'),
                                          'http_503_responses': int(status == 503),
-                                         'http_response_unknown': int(status == 'lost-reply')}
+                                         'http_response_unknown': 0}
     with pytest.raises(ValueError, match='outside reserved'):
         restored.approve(client, {'id': 'protected-owner-case', 'document_name': 'owner-do-not-touch.pdf'})
-    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('outcome', ['already-recorded', 'never-received', 'late-first-request'])
+def test_load_timeout_reconciles_one_decision(journal, waiting_case, outcome):
+    calls = []
+    case = copy.deepcopy(waiting_case)
+    def apply(body):
+        case['status'] = 'completed'
+        case['approvals'].append({'actor': body['actor'], 'command_id': body['command_id']})
+        case['history'].append(dict(event='approved', **body))
+        case['released_by'] = 'person'
+    def post(method, path, body):
+        assert method == 'POST' and path == 'reviews/' + case['id'] + '/decision'
+        calls.append(body.copy())
+        if len(calls) == 1:
+            if outcome == 'already-recorded':
+                apply(body)
+            raise recovery.requests.ReadTimeout('reply lost')
+        assert body == calls[0]
+        apply(body)
+        return SimpleNamespace(status_code=409 if outcome == 'late-first-request' else 202,
+                               text=json.dumps({'command_id': body['command_id']}))
+    client = SimpleNamespace(request=post, get=lambda path: case)
+    journal.approve(client, waiting_case)
+    restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
+    restored.approve(client, waiting_case)
+    assert len(calls) == (1 if outcome == 'already-recorded' else 2)
+    assert len(case['approvals']) == 1
+    assert restored.report['approvals'][case['id']]['command_id'] == calls[0]['command_id']
+    assert restored.recorded_decisions([case]) == 1
+    case['history'].append(copy.deepcopy(case['history'][0]))
+    with pytest.raises(ValueError, match='one recorded'):
+        restored.recorded_decisions([case])
+
+
+def test_legacy_journal_recovers_original_payload(journal, waiting_case):
+    calls = []
+    journal.report['approvals'][waiting_case['id']] = {'state': 'submitting', 'utc': recovery.utc()}
+    journal.save()
+    def request(method, path, body):
+        calls.append(body)
+        return SimpleNamespace(status_code=202, text='{"command_id":"legacy-id"}')
+    restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
+    restored.approve(SimpleNamespace(request=request, get=lambda path: waiting_case), waiting_case)
+    assert calls == [{'decision': 'approve', 'actor': 'synthetic-load-reviewer'}]
+
+
+@pytest.mark.parametrize('changes', [{'approvals_required': 2}, {'source_etag': 'different'},
+                                     {'status': 'cancelled'}, {'status': 'expired'}])
+def test_ambiguous_approval_fails_closed_on_changed_case(journal, waiting_case, changes):
+    journal.report['approvals'][waiting_case['id']] = {'state': 'submitting'}
+    client = SimpleNamespace(get=lambda path: dict(waiting_case, **changes))
+    with pytest.raises((ValueError, RuntimeError)):
+        journal.approve(client, waiting_case)
+
+
+def test_failed_reconciliation_read_does_not_submit(journal, waiting_case):
+    journal.report['approvals'][waiting_case['id']] = {'state': 'submitting'}
+    def read(path):
+        raise recovery.requests.ConnectionError('cannot read original case')
+    with pytest.raises(recovery.requests.ConnectionError):
+        journal.approve(SimpleNamespace(get=read), waiting_case)
+
+
+@pytest.mark.parametrize('actor', ['synthetic-load-reviewer', 'different-reviewer'])
+def test_legacy_approval_already_recorded(journal, waiting_case, actor):
+    entry = {'state': 'submitting'}
+    journal.report['approvals'][waiting_case['id']] = entry
+    waiting_case.update(status='completed', approvals=[{'command_id': 'legacy', 'actor': actor}],
+                        history=[{'command_id': 'legacy', 'actor': actor, 'event': 'approved'}])
+    client = SimpleNamespace(get=lambda path: waiting_case)
+    if actor == 'synthetic-load-reviewer':
+        journal.approve(client, waiting_case)
+        assert entry['state'] == 'confirmed' and entry['command_id'] == 'legacy'
+    else:
+        with pytest.raises(RuntimeError, match='cannot be confirmed'):
+            journal.approve(client, waiting_case)
+
+
+def test_second_timeout_leaves_recoverable_journal(journal, waiting_case):
+    calls = []
+    def request(method, path, body):
+        calls.append(body.copy())
+        raise TimeoutError('still unknown')
+    client = SimpleNamespace(request=request, get=lambda path: waiting_case)
+    with pytest.raises(TimeoutError):
+        journal.approve(client, waiting_case)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    entry = json.loads(journal.path.read_text())['approvals'][waiting_case['id']]
+    assert entry['state'] == 'submitting' and entry['requested_command_id'] == calls[0]['command_id']
+
+
+def test_receipt_for_another_command_cannot_pass(journal, waiting_case):
+    wrong = SimpleNamespace(status_code=202, text='{"command_id": "other"}')
+    with pytest.raises(RuntimeError, match='does not match'):
+        journal.approve(SimpleNamespace(request=lambda *args: wrong), waiting_case)
+    assert 'http_status' not in journal.report['approvals'][waiting_case['id']]
+
+
+def test_resume_sends_same_wire_id_after_process_dies(journal, waiting_case):
+    ids = []
+    def post(*args):
+        ids.append(args[2]['command_id'])
+        if len(ids) == 1:
+            raise SystemExit('interrupted after sending')
+        return SimpleNamespace(status_code=202, text=json.dumps({'command_id': ids[-1]}))
+    client = SimpleNamespace(request=post, get=lambda _: waiting_case)
+    with pytest.raises(SystemExit):
+        journal.approve(client, waiting_case)
+    restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
+    restored.approve(client, waiting_case)
+    assert ids == [restored.report['approvals'][waiting_case['id']]['requested_command_id']] * 2
 
 
 def test_case_ids_are_bound_to_original_name_and_etag(journal):
@@ -188,3 +300,86 @@ def test_unknown_history_function_or_running_case_does_not_report_zero(journal):
     result = recovery.summarize_histories(journal.report, observations)
     assert result['record_write_failed_attempts'] is None
     assert len(result['unresolved_history_names']) == 3000
+
+@pytest.mark.parametrize("final_state", ["awaiting_review", "cancelled"])
+def test_until_waiting_stops_before_approval(tmp_path, monkeypatch, final_state):
+    args = SimpleNamespace(journal=tmp_path / "load.json", until_waiting=True, workers=1,
+                           timeout_seconds=60, storage="data", url="https://unit.invalid/api",
+                           app="app", resource_group="group", subscription="sub", tenant="tenant")
+    store = Mock()
+    store.get_blob_client.return_value.download_blob.return_value.readall.return_value = (
+        b"review: {mode: always, approvals_required: 1}")
+    api = SimpleNamespace(deadline=reviewLoadTest.time.monotonic() + 60, session=Mock())
+    monkeypatch.setattr(reviewLoadTest, "COUNT", 2)
+    monkeypatch.setattr(reviewLoadTest, "clients", lambda args: (api, store))
+    monkeypatch.setattr(reviewLoadTest, "azure", lambda *args: [
+        {"name": "BUILD_COMMIT", "value": "abc"},
+        {"name": "HUMAN_REVIEW_ENABLED", "value": "true"}])
+    records = []
+    def upload(journal, storage, index, name):
+        identifier = recovery.case_id(name, str(index))
+        journal.report["uploads"][name] = {"etag": str(index), "case_id": identifier}
+        records.append({"id": identifier, "document_name": name, "status": "awaiting_review"})
+    monkeypatch.setattr(recovery.Journal, "upload", upload)
+    def listing(api, prefix):
+        if "case_ids" in json.loads(args.journal.read_text()):
+            return [dict(record, status=final_state) for record in records]
+        return records
+    monkeypatch.setattr(reviewLoadTest, "run_records", listing)
+    if final_state == "awaiting_review":
+        assert reviewLoadTest.run(args) == 0
+        assert json.loads(args.journal.read_text())["state"] == "awaiting_approvals"
+    else:
+        with pytest.raises(RuntimeError, match="Waiting checkpoint"):
+            reviewLoadTest.run(args)
+    saved = json.loads(args.journal.read_text())
+    assert len(saved["case_ids"]) == 2 and saved["approvals"] == {}
+    assert "approval_started_utc" not in saved and "gold_count" not in saved
+
+
+def test_acknowledged_upload_reads_original_without_rewriting_journal(journal, monkeypatch):
+    name, blob = journal.report['names'][0], Blob()
+    journal.upload(storage(blob), 1, name)
+    original = journal.path.read_bytes()
+    monkeypatch.setattr(journal, 'save', Mock(side_effect=AssertionError('unchanged upload was saved')))
+    journal.upload(storage(blob), 1, name)
+    assert journal.path.read_bytes() == original and blob.uploads == 1
+    receipts = [json.loads(path.read_text()) for path in journal.raw.glob('*.json')]
+    assert any(r['action'] == 'upload-readback' and r['etag'] == blob.etag for r in receipts)
+
+
+@pytest.mark.parametrize('persistent', [False, True])
+def test_windows_sharing_error_preserves_approval_intent(journal, waiting_case, monkeypatch, persistent):
+    replace = Path.replace
+    previous = journal.path.read_bytes()
+    attempts = 0
+
+    def temporarily_locked(path, target):
+        nonlocal attempts
+        attempts += 1
+        if persistent or attempts == 1:
+            assert target.read_bytes() == previous
+            error = PermissionError('sharing conflict')
+            error.winerror = 5
+            raise error
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, 'replace', temporarily_locked)
+    monkeypatch.setattr('reviewTestSupport.time.sleep', lambda seconds: None)
+    identifier = waiting_case['id']
+
+    def submit(method, path, body):
+        saved = json.loads(journal.path.read_text())['approvals'][identifier]
+        assert saved['requested_command_id'] == body['command_id']
+        return SimpleNamespace(status_code=202, text=json.dumps({'command_id': body['command_id']}))
+
+    client = SimpleNamespace(request=Mock(side_effect=submit))
+    if persistent:
+        with pytest.raises(PermissionError):
+            journal.approve(client, waiting_case)
+        client.request.assert_not_called()
+        assert journal.path.read_bytes() == previous and identifier not in journal.report['approvals']
+        monkeypatch.setattr(Path, 'replace', replace)
+    journal.approve(client, waiting_case)
+    assert attempts >= 2
+    client.request.assert_called_once()

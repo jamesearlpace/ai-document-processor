@@ -113,6 +113,31 @@ def test_indexing_refuses_private_flex_before_registering_a_broken_trigger(runti
         importlib.reload(runtime.modules['function_app'])
 
 
+@pytest.mark.parametrize('name,code,ignored', [
+    ('bronze/_eval/run/sample.pdf', 'BlobNotFound', True),
+    ('bronze/_eval/run/sample.pdf', 'ContainerNotFound', False),
+    ('bronze/invoice.pdf', 'BlobNotFound', False),
+])
+def test_late_native_delivery_ignores_only_removed_eval_inputs(runtime, monkeypatch, name, code, ignored):
+    import asyncio
+    from azure.core.exceptions import ResourceNotFoundError
+
+    module = runtime.modules['function_app']
+
+    async def missing(*args):
+        error = ResourceNotFoundError('Missing')
+        error.error_code = code
+        raise error
+
+    monkeypatch.setattr(module, 'start_case', missing)
+    blob = SimpleNamespace(name=name, length=12, uri='https://synthetic.invalid/' + name)
+    if ignored:
+        asyncio.run(module._handle_blob_trigger(blob, 'client'))
+    else:
+        with pytest.raises(ResourceNotFoundError):
+            asyncio.run(module._handle_blob_trigger(blob, 'client'))
+
+
 
 def test_cosmos_prompt_setting_is_actionable(runtime):
     with pytest.raises(ValueError, match='PROMPT_FILE=COSMOS is unsupported'):
@@ -252,6 +277,30 @@ def test_review_off_text_path_retains_baseline_sequence(runtime):
     assert context.calls[-1][1]['final_output_container'] == 'silver'
 
 
+def test_document_extraction_failure_waits_for_operator_in_process_blob(runtime):
+    from test_review_flow import Context as ReviewContext
+
+    context = ReviewContext()
+    context.get_input = lambda: {'name': 'invoice.pdf', 'container': 'bronze',
+                                 'review': {'enabled': True}}
+    flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
+    race = next(flow)
+    cancel, extraction = race.children
+    assert extraction.name == 'runDocIntel'
+    extraction.complete(RuntimeError('Document extraction failed after retries'))
+
+    write = flow.send(extraction)
+    assert write.name == 'updateReview'
+    assert write.payload['status'] == 'needs_attention'
+    assert write.payload['failed_step'] == 'runDocIntel'
+    assert write.payload['history'][-1]['event'] == 'step_failed'
+    wait = flow.send({'id': context.instance_id})
+    assert cancel in wait.children
+    assert context.events['ReviewRetry'][0] in wait.children
+    assert [task.name for task in context.calls] == ['runDocIntel', 'updateReview']
+    flow.close()
+
+
 def test_multimodal_calls_model_once(runtime):
     context = Context({'multi_modal': True})
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
@@ -352,3 +401,14 @@ def test_configuration_connection_fallback_loads_without_logging_value(monkeypat
     assert calls[0]['connection_string'] == fake
     assert 'endpoint' not in calls[0]
     assert fake not in caplog.text
+
+@pytest.mark.parametrize('runtime', [{'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption',
+                                      'BLOB_TRIGGER_SOURCE': 'PrivateTimerScan', 'AZURE_FUNCTIONS_ENVIRONMENT': 'Development'}],
+                         indirect=True)
+def test_private_flex_indexes_one_timer_and_no_blob_listener(runtime):
+    import json
+    bindings = [(f.get_function_name(), b) for f in runtime.modules['function_app'].app.get_functions()
+                for b in json.loads(f.get_function_json())['bindings']]
+    triggers = [b for name, b in bindings if name == 'scan_private_bronze' and b['type'] == 'timerTrigger']
+    assert len(triggers) == 1 and triggers[0]['schedule'] == '0 * * * * *' and triggers[0]['useMonitor']
+    assert not any(b['type'] == 'blobTrigger' for _, b in bindings)

@@ -89,6 +89,8 @@ param reviewContainerName string = 'reviews'
 param reviewConfigFile string = 'review.yaml'
 param releaseContainer string = 'gold'
 param reviewAuthClientId string = ''
+@description('Optional comma-separated application (client) IDs allowed to call the Entra review API.')
+param reviewAuthAllowedClientIds string = ''
 param reviewAuthSecretUri string = ''
 param reviewNotifySecretUri string = ''
 param reviewPageEnabled bool = false
@@ -172,8 +174,8 @@ param userPrincipalType string = principalType
 @allowed(['Dedicated', 'FlexConsumption'])
 param functionAppHostPlan string
 
-@description('EventGrid is the default. Private automatic ingestion requires Dedicated and LogsAndContainerScan.')
-@allowed(['EventGrid', 'LogsAndContainerScan'])
+@description('EventGrid is the default. Private ingestion uses LogsAndContainerScan on Dedicated or PrivateTimerScan on Flex.')
+@allowed(['EventGrid', 'LogsAndContainerScan', 'PrivateTimerScan'])
 param blobTriggerSource string = 'EventGrid'
 @description('Optional separate hosting plan name. Empty preserves the existing generated name.')
 param hostingPlanNameOverride string = ''
@@ -962,6 +964,7 @@ module procStoragePe './modules/storage/storage-private-endpoints.bicep' = if (_
   dependsOn: [
     vnet
     procFuncStorage
+    blobDnsZone
     queueDnsZone
     tableDnsZone
     fileDnsZone
@@ -1220,6 +1223,7 @@ module reviewAuthentication './modules/security/review-auth.bicep' = if (!empty(
   params: {
     functionAppName: processingFunctionApp.outputs.name
     clientId: reviewAuthClientId
+    allowedClientIds: empty(trim(reviewAuthAllowedClientIds)) ? [] : map(split(reviewAuthAllowedClientIds, ','), id => trim(id))
     clientSecretSettingName: empty(reviewAuthSecretUri) ? '' : 'REVIEW_AUTH_CLIENT_SECRET'
   }
 }

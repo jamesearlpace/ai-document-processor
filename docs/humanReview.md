@@ -4,9 +4,69 @@ Before running the Python tools, install the dependencies and configure the
 explicit environment described in [evaluation prerequisites](evaluation.md).
 Run the commands from the repository root.
 
-For network-isolated automatic uploads, use the supported Dedicated polling
-configuration in [private networking](privateNetworking.md). Public deployments
-retain the Event Grid default.
+Choose the hosting plan and input route before provisioning.
+
+| Hosting | Network | `FUNCTION_APP_HOST_PLAN` | `BLOB_TRIGGER_SOURCE` |
+| --- | --- | --- | --- |
+| Dedicated | Public | `Dedicated` | `EventGrid` |
+| Flex | Public | `FlexConsumption` | `EventGrid` |
+| Dedicated | Private | `Dedicated` | `LogsAndContainerScan` |
+| Flex | Private | `FlexConsumption` | `PrivateTimerScan` |
+
+For private networking, set `AZURE_NETWORK_ISOLATION=true` and run data-plane
+commands from the VNet. Follow the [private installation guide](privateNetworking.md).
+
+### Verify a fresh installation
+
+Use the shipped invoice prompts and review rules with `HUMAN_REVIEW_ENABLED=true`.
+On the selected installation's data-plane runner, set `AZURE_STORAGE_ACCOUNT`
+to its data account and `REVIEW_URL` to its HTTPS API base ending in `/api`.
+Supply either a review function key or an Entra access token with the approver
+role, as described below. Use a fresh group before loading any other invoices.
+From the root of the deployed checkout, run this PowerShell 7.4 example.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$prefix = 'install-' + [guid]::NewGuid().ToString('N')
+$headers = if ($env:REVIEW_ACCESS_TOKEN) {
+    @{Authorization = "Bearer $env:REVIEW_ACCESS_TOKEN"}
+} else {
+    @{'x-functions-key' = $env:FUNCTION_KEY}
+}
+foreach ($n in '001', '002') {
+    az storage blob upload --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name bronze --name "$prefix/invoice-$n.pdf" --file "data/golden/invoice-$n.pdf" --overwrite false --only-show-errors --output none
+}
+$until = [datetime]::UtcNow.AddMinutes(20)
+do {
+    $waiting = Invoke-RestMethod "$env:REVIEW_URL/reviews?status=awaiting_review&limit=100" -Headers $headers -TimeoutSec 30
+    $flagged = $waiting.items | Where-Object { $_.document_name -ceq "$prefix/invoice-002.pdf" }
+    if ($flagged) { break }
+    Start-Sleep -Seconds 5
+} while ([datetime]::UtcNow -lt $until)
+if (-not $flagged) { throw 'The flagged invoice did not reach review' }
+$body = @{decision = 'approve'; actor = 'install-reviewer'} | ConvertTo-Json
+$command = Invoke-RestMethod "$env:REVIEW_URL/reviews/$($flagged.id)/decision" -Method Post -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 30
+if (-not $command.command_id) { throw 'Approval command ID missing' }
+$until = [datetime]::UtcNow.AddMinutes(20)
+do {
+    $case = Invoke-RestMethod "$env:REVIEW_URL/reviews/$($flagged.id)" -Headers $headers -TimeoutSec 30
+    $cleanExists = az storage blob exists --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name gold --name "$prefix/invoice-001.pdf-output.json" --query exists --output tsv --only-show-errors
+    if ($case.status -eq 'completed' -and $cleanExists -eq 'true') { break }
+    Start-Sleep -Seconds 5
+} while ([datetime]::UtcNow -lt $until)
+if ($case.status -ne 'completed' -or $case.approvals.Count -ne 1 -or $case.approvals[0].command_id -cne $command.command_id) { throw 'Recorded approval did not match' }
+$clean = az storage blob show --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name gold --name "$prefix/invoice-001.pdf-output.json" --query metadata -o json | ConvertFrom-Json
+$reviewed = az storage blob show --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name gold --name $case.gold_path --query metadata -o json | ConvertFrom-Json
+if ($clean.released_by -ne 'rule' -or $reviewed.released_by -ne 'person' -or $reviewed.case_id -cne $flagged.id) { throw 'Gold metadata differs from the two expected releases' }
+$clean, $reviewed
+```
+
+The first invoice uses an allowed vendor and qualifies for automatic release.
+The second uses a vendor outside the configured list. Its review history and the
+gold blob should carry the corresponding command ID and case ID, respectively.
+
+### Review settings
 
 With `HUMAN_REVIEW_ENABLED=false` (the default), documents follow the existing
 extraction path and produce only silver output. When enabled, each new instance
@@ -54,7 +114,7 @@ $headers = @{ 'x-functions-key' = $env:FUNCTION_KEY }
 Invoke-RestMethod -Method Get -Uri "$env:REVIEW_URL/reviews?status=awaiting_review&limit=50" -Headers $headers -TimeoutSec 30
 ```
 
-Follow `next_cursor` to obtain subsequent pages. Pages have no global sort order:
+Follow `next_cursor` to obtain subsequent pages. If a saved cursor returns HTTP 400, start a new listing without the cursor and match cases by ID. Pages have no global sort order:
 the [Cosmos Python SDK](https://learn.microsoft.com/python/api/overview/azure/cosmos-readme)
 supports resumable cross-partition tokens for streamable queries, not `ORDER BY`.
 A case can be read at
@@ -69,6 +129,13 @@ After setting `CASE_ID` to a returned case ID:
 $body = @{ decision = 'approve'; actor = 'demo-reviewer'; comment = 'Checked against the document' } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$env:REVIEW_URL/reviews/$env:CASE_ID/decision" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 30
 ```
+
+Clients that recover from a lost response can persist a lowercase UUIDv4 and
+send it as `command_id` in the decision body. Reuse it with the same case,
+actor and decision body. A recorded replay returns its original command ID and
+sends no new event. Reusing the ID with a different actor or decision returns
+HTTP 409 once the first decision is recorded. Concurrent copies can reach the
+workflow, which counts the command once. A new decision uses a new ID.
 
 Use `decision=reject` to reject. Include `corrected_output` for corrections; invalid
 model JSON requires a valid corrected object or list before approval. After Durable
@@ -152,7 +219,38 @@ For browser sign-in, also set `REVIEW_AUTH_CLIENT_SECRET` to the Key Vault refer
 and pass that setting name to the module. Restart after changing settings and
 check the input snapshot of a new case: an ARM readback can precede worker refresh.
 
-Assign app roles in Entra to users, groups or application service principals:
+App Service can reject a signed caller before the review API sees its roles.
+If the Easy Auth diagnostic reports a client-application denial, set
+`REVIEW_AUTH_ALLOWED_CLIENT_IDS` in the azd environment to a comma-separated
+list of the approved callers' application (client) IDs. For a direct deployment
+of the authentication module, pass the same IDs as the `allowedClientIds` array.
+Include every intended client. For service-to-service calls, use each calling
+application's client ID. For delegated user sign-in, include the application
+that obtains the user's token. The review role assignments below still apply
+to the signed identity. Leaving the setting empty keeps the existing deployment
+default. [Microsoft's App Service authorization policy reference](https://learn.microsoft.com/azure/app-service/configure-authentication-provider-aad#use-a-built-in-authorization-policy)
+
+After enabling sign-in on an Event Grid deployment, upload a **new** flagged
+invoice to `bronze`. Save its blob name and ETag. Check that the review API
+returns an `awaiting_review` case for that name and ETag without starting the
+orchestration yourself. If the upload succeeds but no case appears, check the
+system topic's event subscription and the failed operation in the resource
+group's Azure activity log. A **Storage Notification** 403 during registration
+points to the source storage account, before the review API checks any
+reviewer role. For perimeter-protected storage, inspect denied
+`GetBlobServiceProperties` requests in the same time window with the network
+owner. Once registration succeeds, repeat the upload with a new filename.
+A manually started case tests a different path.
+
+Before the first browser sign-in, assign the reviewer's role in the directory
+that hosts the review app. In the Microsoft Entra admin center, open
+**Enterprise applications** and select the review application by its application
+(client) ID. Under **Users and groups**, choose **Add user/group**, select the
+reviewer and the **Review.Approver** role, then select **Assign**. Assign
+**Review.Operator** to anyone responsible for retry or cancel. If the reviewer
+was already signed in, start a new sign-in session so the token contains the
+new assignment. Verify that the approver can open the enabled review page and
+that a signed-in test user with no review role receives HTTP 403.
 
 | Operation | Required role |
 | --- | --- |
@@ -165,6 +263,17 @@ role gets 403. The audit actor is the principal's object ID, even if the request
 body supplies another name. Two approvals must come from distinct object IDs.
 A second approval from the same identity returns 409. If a second person changes
 the proposed content, earlier approvals are cleared so both approve the same revision.
+
+To verify two-person approval, assign two test users `Review.Approver` and
+any role required by the matched rule. Set `approvals_required: 2` before
+uploading a fresh flagged invoice. Have each user sign in to the enabled page
+in a separate browser profile. After the first approval, read the case and
+verify `awaiting_review`, one entry in `approvals`, and no gold output. A
+second approval request from the first identity should return 409. After the
+other user approves the same content, verify two distinct user object IDs in
+`approvals`, a completed case, and a gold blob with that case ID. Retain the
+case ID, command IDs and gold metadata as evidence. Keep tokens, cookies and
+credential-bearing headers out of the evidence.
 
 For a bearer token acquired for `api://<application-client-id>`:
 
@@ -204,23 +313,39 @@ use a network-integrated Logic App or an appropriate API Management deployment.
 
 ## Teams recipe
 
-This connection needs a person to create and authorize the Power Automate flow.
+**Verification status:** This release has no end-to-end verification of a real
+Teams card. A webhook catcher can establish delivery of notification JSON.
+Testing Teams also requires a Power Automate flow, an authorized Teams
+connection, a test channel and a reviewer.
 
-1. Add an HTTP request trigger for the notification metadata above. Store its
-   callback address in Key Vault as the notification secret.
-2. On `opened` or `reminder`, post an Adaptive Card to the chosen Teams channel.
-   Show the filename, reasons without values, due time, and review-page link.
-3. Use the responder's delegated Entra identity to call the decision route with
-   Approve or Reject. An application credential represents the application,
-   not the Teams responder; do not pass a typed name as proof of identity.
-4. For corrections, send the reviewer to the page. Display 409 as an already
-   decided case, and reconcile pending 202 receipts (or older 503 acknowledgement
-   timeouts) by reading the case with the command ID; do not resend while pending.
-5. On `closed`, update the card with the final status. Deduplicate notification IDs.
-
-Validate the flow's connection identity and role assignments with two different
-reviewers before using two-person approval. The repository's unit tests do not
-prove a human Teams or browser experience.
+1. In the test tenant, create a flow with an HTTP request trigger. The activity
+   sends `POST` with JSON and an `Idempotency-Key` header. Use an HTTPS receiver
+   that accepts the authentication provided by the configured callback URL.
+   The activity does not acquire an OAuth token for Power Automate. Keep the
+   callback URL in Key Vault and out of flow screenshots and logs.
+2. Deduplicate on `notification_id`. On `opened`, use **Post card in a chat or
+   channel** for the test channel. Include the filename, due time, rule names
+   and an **Open review** URL button pointing to `links.page`. Keep the Teams
+   message ID keyed by `case_id` so a reminder or `closed` event can update the
+   same card. Use the enabled, Entra-authenticated review page to submit the
+   decision or a correction as the signed-in reviewer.
+3. For **Approve** and **Reject** inside the card, a decision endpoint needs a
+   delegated token for the responder and the review API's audience. Sending
+   the responder's name or object ID in a flow-owner HTTP request does not
+   delegate their identity. A Teams wait-for-response card accepts a single
+   response. Use separate cards for distinct required reviewers, or have each
+   reviewer open the case page. An inline card implementation must validate
+   the responder on the API before reporting that the decision succeeded.
+   [Teams connector actions](https://learn.microsoft.com/en-us/connectors/teams/)
+   and [Teams card SSO](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/universal-actions-for-adaptive-cards/sso-adaptive-cards-universal-action).
+4. To verify end to end, upload a uniquely named flagged invoice. Confirm
+   `opened` appears in the flow history and the card appears in Teams. Leave
+   it open for a reminder, then decide from the card or its review link.
+   Check that the API recorded the actual user's object ID, the same case
+   completed, gold contains its case ID, and the closed card reflects the
+   recorded outcome. Retain the flow run IDs, card message ID, command ID and
+   matching case history. Identify whether the decision used the page link or
+   an inline action in the result.
 
 ## Duplicate delivery and replacement files
 
@@ -319,6 +444,12 @@ Reports retain the before/after record, command times, HTTP status and live buil
 setting and complete command receipts. A pending 202 is followed by bounded GETs
 until its command ID appears in history before a dependent check proceeds. This
 does not test immediate duplicate-409 behavior while the first receipt is pending.
+The restart check writes a unique comment on its approval. If reading the POST
+response times out, the report retains the timeout and the CLI reads the case
+until the original deadline. It can finish when the completed case has one
+approval, the history comment and command ID match that approval, and the gold
+blob belongs to the case. The HTTP status remains unknown. If confirmation is
+incomplete, use the report's case ID and approval comment for read-only inspection.
 The retry check additionally reads Durable activity history. Each command
 is journaled before submission. An existing report refuses a second run; reconcile
 the saved case and command receipts after an interruption. Cancel cannot undo an
@@ -337,8 +468,12 @@ python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --
 ```
 
 The journal reserves the run before its first upload and each approval before its
-POST. A timeout produces an incomplete report, never a smaller passing load. A
-delayed acknowledgement is reconciled by reading state, not resending an approval.
+POST. The tool reports completion only after every reserved case reaches gold.
+It checks pending acknowledgements by reading case state.
+To inspect a full open queue before approvals begin, add `--until-waiting`
+to the first invocation. The journal records `awaiting_approvals` and contains
+the original case IDs. This checkpoint submits zero decisions. Continue with
+`--resume` and omit `--until-waiting` to finish the same cohort.
 An existing journal prevents another load reservation. After interruption, retain
 the journal, input directory and receipt directory together. Continue that same
 run with the same target arguments and `--resume`; each segment is bounded to at
@@ -351,11 +486,16 @@ python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --
 
 Continuation checks the original bytes and ETags, and never overwrites an input.
 An uncertain upload is read back before conditional creation of the same bytes.
-An approval already recorded as submitting is never sent again, even if the case
-still appears waiting; a lost reply remains unknown until state is reconciled.
+Each load approval writes its UUID to the journal before sending it as the API command ID.
+After a transport timeout, the tool reads the original case. A matching recorded
+approval finishes that command. If the same source ETag is still waiting for one
+approval and has no votes, it can repeat the identical decision once. A late
+first request and its repeat can produce only one vote at that gate. A second
+timeout leaves the journal available for an explicit resume. Older journals
+reuse their original payload. Accepted or pending responses are never resent.
 Pending-confirmation 202 responses, legacy HTTP 503 responses and unknown HTTP
 outcomes are counted separately. A 202 alone is not completion; final case status
-and gold metadata still have to reconcile. Timings
+and gold metadata still have to reconcile. The report includes `decisions_recorded` after confirming one distinct, matching approval in the history and votes of each completed case. Timings
 include time between segments. The tool leaves synthetic artifacts for inspection
 and does not purge unrelated data or reduce the 3,000-document count.
 
