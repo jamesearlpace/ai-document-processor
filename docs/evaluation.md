@@ -113,6 +113,10 @@ This is a fallback for interrupted checks, not proof of immediate cleanup.
 
 ## Export reviewed examples
 
+For an explicit prompt improvement run, see [Tune a system prompt](tuningDecision.md).
+It uses this same pipeline evaluation, reserves an unseen holdout, and writes only
+a local proposal and report. It never applies a prompt during deployment.
+
 Set `REVIEW_URL` to the function's `/api` URL and exactly one of `FUNCTION_KEY` or
 `REVIEW_ACCESS_TOKEN`. The CLI identity must have blob read permission in the
 explicit storage account. Export requires read access to the review API.

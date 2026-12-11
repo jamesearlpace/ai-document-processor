@@ -10,7 +10,7 @@ import time
 import uuid
 
 import yaml
-from evalGolden import delete_eval_input, live_build, make_credential, save_report, score_documents
+from evalGolden import delete_eval_input, golden_documents, live_build, make_credential, save_report, score_documents
 
 
 def output_candidates(run_id, name):
@@ -65,9 +65,7 @@ def run_eval(args):
         upload, downloaded = temporary/'upload', temporary/'download'
         upload.mkdir()
         downloaded.mkdir()
-        for doc in sorted(args.golden.iterdir()):
-            if doc.suffix.lower() not in ('.pdf', '.png', '.jpg', '.jpeg', '.docx'):
-                continue
+        for doc in golden_documents(args):
             answer = doc.with_suffix('.expected.json')
             if not answer.exists():
                 report['skipped'].append(str(doc))
@@ -80,7 +78,8 @@ def run_eval(args):
             raise ValueError('No golden documents with expected answers')
         submitted = False
         try:
-            command('download', '-c', 'prompts', '-n', 'prompts.yaml', '--file', str(temporary/'live.yaml'), '--no-progress')
+            command('download', '-c', 'prompts', '-n', getattr(args, 'live_prompt_name', 'prompts.yaml'),
+                    '--file', str(temporary/'live.yaml'), '--no-progress')
             report['prompt_sha256'] = hashlib.sha256((temporary/'live.yaml').read_bytes()).hexdigest()
             if args.prompt:
                 submitted = True
